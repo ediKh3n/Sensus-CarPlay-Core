@@ -1,6 +1,8 @@
 /* size.c - the larger picture. The first iPhone after the unit's start is told the size in the settings, which is then noted down for all that follow. From
  * then on the settings only scale touches, so they have to be what the connected iPhone has. */
-#include "car.h"
+#include "turn.h"
+#include "marks.h"
+#include "touch.h"
 #include "size.h"
 
 volatile int size_wish;
@@ -71,9 +73,55 @@ int size_keep(void)
   return to ? next ? 2 : 3 : next ? 1 : 0;
 }
 
-void size_put_back(int size)
+static void size_put_back(int size)
 {
   if (dipo_at->kind->told_late ? told_ours() : dipo.told != 0) tell(0);      /* the next one is told so even if none is there now */
   if (size && dipo.settings) size_settings(0);
   log_sync();
+}
+
+volatile int size_theirs;
+void size_restore(void)
+{
+  int size = carplay_size;
+  if ((!size && !dipo_at->kind->told_late) || !carplay_look()) return;
+  if (dipo_at->kind->again) dipo_at->kind->again->closing();
+  size_put_back(size);
+}
+
+/* The car's own CarPlay page cannot show our size, and this app may go on running behind it. Every iPhone that connected then was told ours, so that page stayed
+ * dead however often the iPhone was unplugged. So the unit gets its own size back as soon as that page is opened, as at the app's end, and ours comes again when
+ * this app is opened or in full view: an iPhone gets the size of the page that was used last. data\\theirs keeps that for the app's next start. The tile counts
+ * only as it comes, since the app's page then waits for an iPhone and shows it by itself. After that it may stay open behind the other page.
+ * An iPhone that connects while this app is closed comes up on the car's own page, by itself. So once this app has had one and it is unplugged, the page that is open counts: closed, the next one gets
+ * the unit's size too. Not before the first one, which may come late after the car's start, and not while the camera or a call covers this app. That is not kept for the next start. */
+void size_page(u32 now)      /* after each look */
+{
+  enum { LEAVES_MS = 1000, CLOSED_MS = 1000 };         /* when full view is left, the menu's word for what comes instead may be a little late */
+  static int counts, was_here, seen;                   /* counts: a "CarPlay" that was there when the app started is out of date. seen: the menu says it, and this app is not in full view */
+  static int old;                                      /* the tile, or full view before it, has counted already */
+  static int had, kept;                                /* an iPhone was there while this app was open; data\\theirs is */
+  static u32 since, wait, closed;                      /* closed: since when this app is, with no iPhone there */
+  int here = carplay_where == PLACE_FULL, opened = carplay_where == PLACE_TILE && !old && dipo.status != SAID_CARPLAY;
+  old = here || opened || (old && carplay_where);
+  if (here || dipo.status != SAID_CARPLAY) counts = 1;
+  if (here || dipo.status != SAID_CARPLAY || turn_phase == LENT) seen = 0;      /* while the screen is lent that is our own note */
+  else if (counts && !seen) { seen = 1; since = now; wait = was_here ? LEAVES_MS : 0; }
+  was_here = here;
+  if (carplay_where && dipo.session == 4) had = 1;
+  if (carplay_where || !had || dipo.session > 1 || (dipo.status != SAID_MEDIA && dipo.status != SAID_OTHER)) closed = 0; else if (!closed) closed = now | 1;
+  int page = seen && now - since >= wait, none = closed && (int)(now - closed) >= CLOSED_MS;
+  if (size_theirs && (here || opened)) {
+    LOG("[car] this app is %s again after the car's own CarPlay", here ? "in full view" : "opened");
+    if (size_theirs == 2) size_wish = 1;
+    size_theirs = kept = 0;
+    keep_mark(L"theirs", 0);
+  } else if (!size_theirs && (page || none)) {
+    LOG("[car] %s: iPhones get the size for that", page ? "the car's own CarPlay has been opened" : "this app is closed and the iPhone unplugged, so the next one comes up on the car's own CarPlay page");
+    size_theirs = carplay_size || size_wish > 0 ? 2 : 1;
+    size_wish = 0;
+    size_restore();
+    marks_trying = 0; keep_mark(L"full-try", 0);                  /* our size is not there any more, so nothing can go down with it */
+  }
+  if (page && !kept) { keep_mark(L"theirs", 1); kept = 1; }
 }

@@ -30,7 +30,31 @@ int turn_news(u32 now);                                /* OURS and LENT: DiPO.ex
 /* ---- taking the screen for the phone, and giving it back ---- */
 extern u32 turn_said;                                  /* what the menu had said when the phone was asked. Another word is news */
 int turn_take(u32 no_after, int back);                 /* TAKE_..., see car.allow */
-void turn_give_back(void);
+int turn_give_back(void);
+int turn_as_seen(void);
+void turn_message(u32 now);
+
+/* car32.c: adapters that announce ownership without being asked. */
+extern volatile int carplay_wants;
+extern int turn_adapter;                               /* 1: took the screen, -1: waited like a phone, 0: unknown */
+extern u32 turn_car_has;                               /* since the car took it or the menu said another word */
+enum { NOTE_LEFT, NOTE_ASKED, NOTE_ENDS };
+int adapter_busy(void);
+int adapter_stream(void);
+int adapter_waiting(void);
+int adapter_early(u32 now);
+void adapter_wait(u32 now);
+void adapter_on(u32 asked, u32 now);
+void adapter_end(int why);
+void adapter_gone(void);
+void adapter_asked(void);
+void adapter_taken(void);
+void adapter_again(u32 now);
+int adapter_takes_back(void);
+int adapter_accept(u32 now);
+int adapter_keeps(void);
+void adapter_hush(u32 now);
+
 
 /* ---- lending it to the car. The states of a loan are in turn.c; carplay_lent tells the page of them ---- */
 enum { PAST_MS = 3000 };                               /* so long carplay_lent is 2 */

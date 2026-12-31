@@ -7,6 +7,7 @@ enum { NOTED_MS = 500 };                               /* after SAY_NOT: until t
 int menu_call(const u32 *words, int n, int (*before)(void), const char *what);      /* the function's number and what it is given; see menu_say() */
 int menu_say(u32 what, int (*before)(void));           /* what is on the screen. before: what has to be done right before; if it gives anything but SAY_DONE, nothing is said */
 int menu_unheard(u32 noted);                           /* 1: the menu has just said something that is not noted yet */
+int menu_says_else(u32 noted);
 int menu_was_last(void);                               /* 1: the last word that was said to DiPO.exe is the menu's and not ours, so it stays */
 int menu_word(void);                                   /* the last word, whoever said it; -1: not known */
 int menu_spoke(u32 now);                               /* 1: somebody has said something within the last 100 ms, so it may just have been noted */

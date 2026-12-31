@@ -1,5 +1,6 @@
 /* turn.c - see turn.h */
 #include "turn.h"
+#include "touch.h"
 
 int turn_phase;
 void turn_to(int next, const char *why)
@@ -18,12 +19,15 @@ static int lent_to_car(u32 owner) { return owner >= OWNER_LENT && owner < dipo_a
  * note back, and have the menu switch to its own CarPlay page at the phone's next word. DiPO.exe keeps something of each such word at input + 0x40: 0, 1
  * or 2. Only its keys use it, and look for 1 and 2. So a 3 put there while the iPhone connects is gone once its first word has come. */
 #define NOT_YET 3u
+int turn_adapter;
+u32 turn_car_has;
 u32 turn_connected;                                  /* since when; 0: it was when the app started, or it has been asked since */
 void turn_await_word(void)                           /* at each look, whether or not the page wants the picture just then */
 {
   static int put, before = -1;
   if (dipo.session == 4 && before != 4) turn_connected = before >= 0 ? GetTickCount() | 1 : 0;
   before = (int)dipo.session;
+  if (dipo.session < 3) turn_adapter = 0;
   if (dipo.session != 2 && dipo.session != 3) { if (dipo.session != 4) put = 0; return; }
   if (!put && dipo.input && dipo_at->kind->words) put = dipo_poke_word(dipo.input + 0x40, NOT_YET);
 }
@@ -31,14 +35,20 @@ int turn_word_came(void) { return !dipo.input || dipo_word(dipo.input + 0x40) !=
 
 void turn_who_has(void)                              /* what the menu said last, and who has the screen */
 {
+  u32 had = dipo.owner, heard = dipo.status;
   dipo.status = dipo_word(dipo_at->status); dipo.owner = dipo.screen ? dipo_word(dipo.screen + 0x1C) : 0;
+  if (dipo.owner != OWNER_CAR) turn_car_has = 0;
+  else if (had != OWNER_CAR || heard != dipo.status) turn_car_has = GetTickCount() | 1;
   if (dipo_at->kind->left_over && turn_phase != OURS) dipo_at->kind->left_over();      /* the screen is not left over from a loan while it is ours: that is the camera, whose word comes in a moment */
 }
 
 u32 turn_wait_status(u32 v, u32 from)                       /* a call is only noted down; its one thread for all of this comes to it later. Gives v or NOT_TAKEN_IN, or what the menu said meanwhile, if that is not `from` and nothing else would tell of it */
 {
   u32 t = GetTickCount();
-  for (; GetTickCount() - t < 3000; Sleep(5)) {
+  /* When still using the OEM size on 3.2, restore the old status promptly. An identical CarPlay word
+   * from the OEM page can otherwise be swallowed during the first sleep. */
+  int prompt = v == SAID_CARPLAY && carplay_size == 1 && !dipo_at->kind->wiped;
+  for (; GetTickCount() - t < 3000; Sleep(prompt ? 1 : 5), prompt = 0) {
     if (v == SAID_CARPLAY && !dipo_at->kind->wiped && lent_to_car(dipo_word(dipo.screen + 0x1C))) return NOT_TAKEN_IN;      /* the camera or a call was quicker: turn_take() goes on from there */
     u32 now = dipo_word(dipo_at->status);
     if (now == v) { LOG("[car] %u taken in after %u ms", v, GetTickCount() - t); return v; }
@@ -97,9 +107,10 @@ void turn_loan_forget(void) { loan_to(NO_LOAN); }
 /* As the screen is already noted as the phone's, DiPO.exe asks the phone but does not ask the menu to switch to its own CarPlay page,
  * which would end this one. Then its note of what the menu said is put back, so that the menu's next word counts as news. */
 static u8 it_asks;                                     /* 0: the phone has the screen already, and DiPO.exe only gets the touches ready with our word */
+int turn_as_seen(void) { return dipo_word(dipo_at->status) != turn_said || dipo_word(dipo.screen + 0x1C) != dipo.owner || menu_unheard(turn_said) ? SAY_NOT : SAY_DONE; }      /* what look() saw may be 40 ms old, and the camera's word would be lost */
 static int take_notes(void)                            /* see menu_say(): all that DiPO.exe is to find when it comes to our word */
 {
-  if (dipo_word(dipo_at->status) != turn_said || dipo_word(dipo.screen + 0x1C) != dipo.owner || menu_unheard(turn_said)) return SAY_NOT;      /* what carplay_look() saw may be 40 ms old, and the camera's word would be lost */
+  if (turn_as_seen() != SAY_DONE) return SAY_NOT;
   return dipo_poke_word(dipo.screen + 0x1C, OWNER_PHONE) && dipo_poke_word(dipo_at->ask_kind, 0) && dipo_poke(dipo_at->ask_not, &turn_no, 1) && dipo_poke(dipo_at->ask, &it_asks, 1) ? SAY_DONE : SAY_FAILED;
 }
 int turn_take(u32 no_after, int back)                /* TAKE_... see car.allow */
@@ -123,15 +134,15 @@ int turn_take(u32 no_after, int back)                /* TAKE_... see car.allow *
   return dipo_at->kind->taken(turn_wait_status(SAID_CARPLAY, turn_said));
 }
 
-void turn_give_back(void)
+int turn_give_back(void)
 {
-  if (turn_phase != OURS) return;
+  if (turn_phase != OURS) return 0;
   turn_to(WAITING, "it is given back");
   dipo.status = dipo_word(dipo_at->status); dipo.owner = dipo_word(dipo.screen + 0x1C);
   LOG("[car] giving the screen back; the menu said %u, owner %u", dipo.status, dipo.owner);
-  if (dipo.status != turn_said) return;                       /* the menu has done it */
+  if (dipo.status != turn_said) return 0;                       /* the menu has done it */
   dipo_poke(dipo_at->ask, &turn_no, 1);                                   /* if it has not asked yet, it must not: the phone's answer would bring up the unit's own CarPlay */
-  if (dipo.owner >= dipo_at->phone) turn_car_takes();
+  return dipo.owner >= dipo_at->phone && turn_car_takes();
 }
 
 /* The menu said "CarPlay" at the end of the loan, which was passed over: the car takes the screen, and then the phone is asked as ever */
@@ -202,3 +213,20 @@ void turn_lent_end(void)
 }
 
 int turn_news(u32 now) { return menu_spoke(now) && dipo_word(dipo_at->status) != (turn_phase == OURS ? turn_said : SAID_CARPLAY); }
+
+/* A popup also demotes the page to a tile. Unlike a camera loan there is
+ * no CarPlay word to swallow. Allow a second for the page to return. */
+void turn_message(u32 now)
+{
+  static int seen;
+  turn_loan_past(now);
+  if (turn_phase == LENT) { seen = 0; return; }
+  if (dipo.status == SAID_POPUP) {
+    if (carplay_where == PLACE_FULL) { seen = 1; loan_to(LASTS); }
+    return;
+  }
+  if (!seen || dipo.status == SAID_CAMERA || dipo.status == SAID_CALL || dipo.status == SAID_OFF) return;
+  seen = 0;
+  loan_to(dipo.status == SAID_CARPLAY ? NO_LOAN : PAST);
+  loan.since = now - (PAST_MS - 1000);
+}

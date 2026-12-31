@@ -46,7 +46,8 @@ static int find_calls(void)
 static u32 our_word;                                   /* what menu_say() said last */
 enum { NO_WORD = 99 };
 static int words_stay;                                 /* 1: a word can still be read in the queue once it is answered. Seen at our own */
-int menu_was_last(void) { return words_stay && !calls->data[0] && calls->data[1] != our_word; }
+int menu_says_else(u32 noted) { return menu_was_last() && calls->data[1] != noted; }
+int menu_was_last(void) { return words_stay && calls && !calls->data[0] && calls->data[1] != our_word; }
 /* 1: the menu has just said something that DiPO.exe has not come to yet: the word in the queue is neither ours nor the one that is noted. Only once
  * for each: a word that is still there at the next question has been taken in, or passed over. */
 int menu_unheard(u32 noted)

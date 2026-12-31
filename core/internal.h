@@ -63,6 +63,7 @@ extern int dipo_map;                                   /* 1: this DiPO.exe is on
 int carplay_waits(void);                               /* how many pictures of the middle screen wait for their decoder */
 int has_mark(const wchar_t *name);                     /* a file of that name in data */
 void keep_mark(const wchar_t *name, int on);
+u32 noted(const wchar_t *name, u32 v);                 /* a number in data. v: it is written; 0: gives what is there, or 0 */
 void map_mark(int rate);                               /* remembers it for the next start; 0: off */
 void map_asking(int on);                               /* the same while an iPhone is asked for a whole picture of the map */
 void carplay_rate(void);                               /* way->fps() gives another number now: for the iPhone's next connection */
@@ -87,11 +88,16 @@ void pinch_gone(void), pinch_remembered(void);
 /* ---- map.c ---- */
 void map_beat(u32 now, int session);                   /* on carplay.c's thread */
 void map_gone(void);
+void map_leave(void);
+void map_end(void);
+void map_iphone(void);
+void map_middle(int w, int h);
 int map_idle(void);                                    /* 1: map_beat() has nothing to do before the page asks for the map */
 void map_was_on(int rate);
 void looks_remembered(void);                           /* map_look.c: what was chosen for the map */
 void look_address(char *to, u32 room);                 /* the address that asks the iPhone for it */
-void look_size(u32 *mm, u32 *safe);                    /* how wide and how high the iPhone is told that the map is, in millimetres, and where in it the turn may be: x, y, width, height */
+typedef struct map_offer map_offer;
+void look_size(map_offer *offer);
 void map_look_new(int all);                            /* it has changed; all 0: nothing that the address says */
 int map_gap(void);                                     /* ms from one picture on the driver display to the next, at least */
 void dim_watch(u32 came, u32 decoded, u32 drawn);      /* how the middle screen does, each a second */
@@ -119,12 +125,14 @@ void memory_unmap(u8 *va);
 void piece_end(piece *p);
 void display_crashed(void);                            /* the car's own picture back, before anything else */
 void display_show(int what);
+int display_left(void);                                /* gives back what an app that was ended by force has left */
 
 /* ---- display30.c ---- */
 int display30_run(const volatile int *wanted, int what);
 void display30_crashed(void);
 
 /* ---- convert.c ---- */
+void row_smaller(u8 *to, const u8 *src, int w, int h, int dw, int dh, int k, int step);
 void row_colours(u32 *to, const u8 *y, const u8 *uv, int n);
 void row_mixed(u8 *to, const u8 *u, const u8 *v, int n);
 
@@ -132,7 +140,7 @@ void row_mixed(u8 *to, const u8 *u, const u8 *v, int n);
 extern volatile int video_failed;                      /* 1: the decoder cannot be had */
 void video_start(int width, int height, int crop_x, int crop_y, int crop_w, int crop_h);     /* a new stream */
 void video_push(const u8 *p, u32 n, u32 ts, int config);
-enum { VIDEO_SLOTS = 24 };
+enum { VIDEO_SLOTS = 128 };
 int video_room(void);                                  /* how many more video_push takes now */
 void video_stop(void);
 void video_closed(void);                               /* waits until it is */

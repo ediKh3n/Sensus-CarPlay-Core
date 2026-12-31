@@ -3,6 +3,8 @@
 #pragma once
 #include "car.h"
 
+int ring_small(void);
+extern volatile u32 begins_with;                      /* first SPS from the guard, width << 16 | height */
 int ring_open(void);                                   /* also again: from here on. 0: there is none */
 void ring_read(const picture_way *way, u32 now);       /* all that has come goes to the decoder */
 void ring_rest(u32 ms);                                /* sleeps, but not longer than until a picture has come */

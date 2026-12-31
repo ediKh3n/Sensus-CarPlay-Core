@@ -149,9 +149,26 @@ static u32 ready_dots, ready_number;
 static int ready_plane = -1;
 
 static int top_of(const plane *p) { return p->h / 12; }      /* above that the display has a line of text of its own (seen in photos of one car) */
+/* One drawing thread, in order, starting at row zero for each picture. The
+ * two luma rows of a pair share their reduced NV12 row. */
+enum { WINDOW_W = 640, WINDOW_H = 384 };
+static int window_height(const plane *p, int h)
+{
+  int available = p->h - top_of(p);
+  if (available > WINDOW_H) available = WINDOW_H;
+  return (h < available ? h : available) & ~1;
+}
 static void row_of(u32 *row, const plane *p, int k, const u8 *y, const u8 *uv, int w, int h)      /* row k of the map, dot for dot, with black at both sides; k outside of it: all black */
 {
-  int left = (p->w - w) / 2, in = k >= 0 && k < h, i = 0;
+  static u8 luma[WINDOW_W] __attribute__((aligned(64))), chroma[WINDOW_W] __attribute__((aligned(64)));
+  int dw = (p->w < WINDOW_W ? p->w : WINDOW_W) & ~1, dh = window_height(p, h);
+  if (dw > w) dw = w & ~1;
+  if (dw && k >= 0 && k < dh && (w > dw || h > dh)) {
+    row_smaller(luma, y, w, h, dw, dh, k, 1);
+    if (!(k & 1)) row_smaller(chroma, uv, w, h, dw, dh, k / 2, 2);
+    y = luma; uv = chroma; w = dw; k = 0;
+  }
+  int left = (p->w - w) / 2, in = dw && k >= 0 && k < dh, i = 0;
   int from = in && left > 0 ? left : 0, end = !in ? 0 : left + w < p->w ? left + w : p->w;
   for (; i < from; i++) row[i] = 0xFF000000u;
   if (in) {
@@ -359,10 +376,10 @@ static void aside_show(const plane *p, const u8 *y, const u8 *uv, int w, int h)
   static int was_h;
   aside.slot ^= 1;
   u8 *to = aside.va + (aside.slot ? aside.room : 0);
-  int top = top_of(p), all = !(aside.bordered >> aside.slot & 1);
-  if (h != was_h) { was_h = h; aside.bordered = 0; all = 1; }
+  int top = top_of(p), rows = window_height(p, h), all = !(aside.bordered >> aside.slot & 1);
+  if (rows != was_h) { was_h = rows; aside.bordered = 0; all = 1; }
   aside.bordered |= 1 << aside.slot;
-  for (int j = all ? 0 : top; j < (all || top + h > p->h ? p->h : top + h); j++) {
+  for (int j = all ? 0 : top; j < (all ? p->h : top + rows); j++) {
     row_of(row, p, j - top, y, uv, w, h);
     copy_large(to + p->start + (u32)j * p->stride, (const u8 *)row, (u32)p->w * 4);
   }
@@ -459,6 +476,21 @@ static DWORD show_thread(void *unused)
 }
 
 static DWORD show30_thread(void *what) { display_state = display30_run(&wanted, (int)what); return 0; }
+/* An app that was ended by force with the map on show leaves the layer led aside: the driver has its last picture until a map comes once more. So
+ * the next start gives it back at once. 0: to be tried again, as the car hides the layer just now, or show_thread() is at work, which does the same
+ * by itself, and what is led aside then is our own. Both are called on one thread, display_show(1) and this. 1: done, or it cannot be done here */
+int display_left(void)
+{
+  static plane p[MOST_PLANES];
+  static int can;
+  if (display_state > 0) return 0;
+  if (!can) can = dll_load("libomxr_core.dll") ? 1 : -1;      /* see display_show. Once only, as each time is a line in the log */
+  if (can < 0) return 1;
+  int seen = 0, n = planes(p, 0);
+  if (!du) return 1;                                   /* the chip cannot be read */
+  for (int i = 0; i < n; i++) if (!p[i].middle) { seen = 1; if (p[i].kind == ARGB8888 && !GROUP[p[i].out] && !p[i].also) led_before(&p[i], (p[i].bytes + 4095) & ~4095u); }
+  return seen;
+}
 
 void display_show(int what)                            /* 0: off, 1: the iPhone's map */
 {

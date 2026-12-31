@@ -40,13 +40,18 @@ static const volatile u32 *guarded;                    /* once the guard runs: h
  * unit's own CarPlay page may be the one that asks for the pictures. */
 static u32 slipped;                                    /* so often the unit's player was quicker */
 
+volatile u32 begins_with;
+int ring_small(void) { return stream_is.height > 0 && stream_is.width <= UNIT_W && stream_is.height <= UNIT_H; }
+
 static int first_is_large(void)                        /* at `got`: 8 bytes of time with their length, a picture's length, its first unit's length, that unit */
 {
   u8 b[64];
   h264_sps s;
   for (u32 i = 0; i < sizeof b; i++) b[i] = ring->data[(ring->got + 16 + i) % RING];
   u32 n = (u32)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3];
-  return h264_read_sps(&s, b + 4, n < 60 ? n : 60) && (s.width > UNIT_W || s.height > UNIT_H);
+  if (!h264_read_sps(&s, b + 4, n < 60 ? n : 60)) return 0;
+  __atomic_store_n(&begins_with, (u32)s.width << 16 | (u32)s.height, __ATOMIC_RELAXED);
+  return s.width > UNIT_W || s.height > UNIT_H;
 }
 
 static DWORD guard(void *unused)
@@ -84,7 +89,10 @@ int ring_open(void)
     if (!ring_news) ring_news = CreateEventW(0, 0, 0, 0);
     if (!(picture = ihu_alloc(RING)) || !ring_lock || !ring_event || !ring_news) return 0;
     ring = r;
-    if (thread_start("guard", guard, 0, 0, 100)) guarded = &r->used;
+    if (thread_start("guard", guard, 0, 0, 100)) {
+      guarded = &r->used;
+      ring_look();                                     /* the first picture can beat the next look, even while the app is hidden */
+    }
   }
   at = seen = ring->put; was_behind = 0;
   got_before = ring->got; got_moved = GetTickCount();
@@ -111,7 +119,9 @@ IN_RUN void show_picture(const picture_way *way, u32 n, u32 now)
     h264_sps s;
     char h[200];
     LOG("[ring] settings in %u bytes, units %x: %s", n, i.types, hex_text(h, sizeof h, i.sps, i.sps_bytes, 40));
-    if (!h264_read_sps(&s, i.sps, i.sps_bytes) || s.width > FULL_W || s.height > FULL_H) { LOGE("[ring] a picture of %dx%d cannot be shown", s.width, s.height); return; }
+    if (!h264_read_sps(&s, i.sps, i.sps_bytes)) { LOGE("[ring] bad stream settings"); return; }
+    if (!way->under) map_middle(s.width, s.height);    /* 768 and 800 are wider than FULL_W */
+    if (s.width > FULL_W || s.height > FULL_H) { LOGE("[ring] a picture of %dx%d cannot be shown", s.width, s.height); return; }
     if (s.width != stream_is.width || s.height != stream_is.height || !carplay_w) {
       stream_is = s;
       LOG("[ring] the phone sends %dx%d, profile %d, level %d", s.width, s.height, s.profile, s.level);
@@ -183,7 +193,7 @@ void ring_read(const picture_way *way, u32 now)
 
 void ring_rest(u32 ms) { if (ring) WaitForSingleObject(ring_news, ms); else Sleep(ms); }
 void ring_look(void) { if (guarded && !dipo.stream && (player_gets == ALL || !*guarded)) player_gets = FIRST; }
-void ring_gone(void) { player_gets = ALL; }
+void ring_gone(void) { player_gets = ALL; __atomic_store_n(&begins_with, 0, __ATOMIC_RELAXED); }
 u32 ring_used(void) { return ring->used; }
 void ring_end(void)
 {

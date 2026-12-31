@@ -94,6 +94,14 @@ The same goes for a camera that comes on again before the phone has been asked: 
 The camera can also come on at the very moment of our own call. So `take_notes()` looks at `STATUS`, the owner and the menu's last word in the queue once more, and writes its own
 notes, while it holds the queue's lock and right in front of our word. If the menu was quicker, nothing is written, and its word is looked at first.
 
+**IHU 3.2 adapters and the car's own page.** Some adapters take the screen as they connect, or give it back briefly and take it again.
+`car32.c` keeps it noted as the phone's while the adapter can take it again (up to five seconds for a known adapter). This avoids a switch
+to the car's own page when the adapter announces itself again. A deliberate switch to that page restores the car's own size for the next connection.
+A temporary message from the car also sets `carplay_lent` so a full view displaced by the message can return after dismissal.
+
+The main decoder queue can hold 128 pictures during a burst. A restart keeps the slot that the decoder is reading until it finishes.
+When the queue drains, it releases the buffers beyond the first 24 slots. The map decoder keeps its limit of 24 throughout.
+
 **On an IHU 3.0 the iPhone may take the screen without being asked**: as soon as the car lets it, or right after it has said no. If the car is noted as the owner at that moment, `DiPO.exe` has the menu switch to the
 car's own CarPlay page, and the app ends. mazzarin saw both in a car: 0.3 s after the permission, and 40 ms after a no. But `DiPO.exe` passes over what the iPhone says of the screen while that is noted as lent.
 So `phone_took_it()` in [core/car30.c](../core/car30.c) notes it as lent for half a second, and looks whether the iPhone has taken it (`0xC9134`). If it has, it is not asked any more. If the camera or a call comes in that time,
@@ -225,9 +233,23 @@ the next turn, the map alone or the next turn alone, where the turn stands (`man
 `zoomDirection` 0 (closer) or 1. It knows steps only, and the iPhone does not say where it stands, so `inside.c` counts them from the stream's beginning, the first one after six
 seconds. The words and those times are from klusekP's [SensusCarPlay-Source](https://github.com/klusekP/SensusCarPlay-Source), a receiver of its own, whose authors saw all three views in a car, and
 which names LIVI, mib2q-carplay-rgi, mhi2_altscreen_carplay and mh2p-cluster as its sources. The code here is our own and goes through the car's receiver. This has run in
-an XC40 with an IHU 3.2. That project can also ask for a larger picture and make it smaller; that costs the processor time for every picture and is not done here. Instead the iPhone can be told that
-the display is larger than it is, in millimetres, for the same 640 × 384 dots (`LOOK_SIZE`): it should then draw the turn, its borders and all writing smaller, from its next connection
-on. That has not been seen in a car yet.
+an XC40 with an IHU 3.2.
+
+**Scale and border.** On IHU 3.2, 1x requests 640 × 384 at the chosen rate. The three higher scales request 704 × 416, 768 × 464
+or 800 × 480 at up to 30 fps. The display thread reduces those pictures to 640 × 384 with bilinear interpolation before colour conversion.
+IHU 3.0 always asks for 640 × 384 at 15 fps. A thinner border tells the phone that the display is physically larger, so it draws smaller text too.
+Scale and border update the next `/info` reply immediately. Reconnect the iPhone to use them without restarting the unit.
+The sixth byte of `data\map-look` selects the scale. Older four- and five-byte files default to 1x.
+
+**Speed limit and lane guidance.** Bytes seven and eight of `data\map-look` store these choices. Auto (0) leaves the corresponding
+parameter out of the URL and is the default for older files. On (1) and Off (2) set `showSpeedLimit` or `showLaneGuidance` to `yes` or `no`.
+The app sends the new URL with `showUI` while the map is live and includes it in the next `initialURL`. The navigation app decides what it draws.
+
+**Adapters that mix up the screens.** The main stream is checked against the dimensions actually advertised to this session, even when a new scale
+is pending. When the main stream carries the map's size, the next connection with that adapter's fingerprint gets just one screen.
+A reply sent before identification can skip this connection without disabling the map for everyone. Turning the map off and back on clears
+the saved exclusions. On exit the app revokes the second screen for new connections. After a forced exit the offer expires after 15 seconds
+without a sign of life and the next start attempts to restore the display layer.
 
 **The middle screen comes first.** It is still asked for at 60 a second (Lysview goes down to 30), and the map's threads are less urgent than all of
 its own. When ten of its pictures wait for the decoder for a tenth of a second, or two times five seconds in a row are bad (`dim_watch`), the map is not

@@ -13,6 +13,16 @@ static int leave_mark(const wchar_t *name)
   return 1;
 }
 int has_mark(const wchar_t *name) { return there(name); }
+u32 noted(const wchar_t *name, u32 v)
+{
+  wchar_t w[300];
+  DWORD n = 0;
+  HANDLE h = CreateFileW(kept(w, name), v ? GENERIC_WRITE : GENERIC_READ, 0, 0, v ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  int ok = v ? WriteFile(h, &v, 4, &n, 0) : ReadFile(h, &v, 4, &n, 0);
+  CloseHandle(h);
+  return ok && n == 4 ? v : 0;
+}
 void keep_mark(const wchar_t *name, int on) { if (on) leave_mark(name); else no_mark(name); }
 
 /* the map for the driver display: whether it was on, and whether the unit went down with it (map.c) */
