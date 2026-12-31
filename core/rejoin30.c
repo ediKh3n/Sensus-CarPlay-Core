@@ -179,7 +179,9 @@ static int due(void)                                   /* NOW: the iPhone has th
   if (is.session <= NO_PHONE) unproven = 0;            /* unplugged: the next connection is a real one */
   if (is.session <= NO_PHONE || runs) lost = 0;
   if (lost) return DUE_LOST;
-  return may && times > 0 && carplay_size == 1 && wanted_full() && is.status != SAID_CAMERA && is.owner != OWNER_LENT && !build->kind->way->covered() && runs && !in_a_call() ? DUE_NOW : DUE_NOT;
+  /* The library can already be running while DiPO.exe still says connecting.
+   * Rejoining then restarts the five-second wait on return from the car's page (swapped_30). */
+  return may && times > 0 && is.session == STARTED && carplay_size == 1 && wanted_full() && is.status != SAID_CAMERA && is.owner != OWNER_LENT && !build->kind->way->covered() && runs && !in_a_call() ? DUE_NOW : DUE_NOT;
 }
 
 static void found(void)                                /* DiPO.exe is there, and is the one that was read */

@@ -29,3 +29,75 @@ void row_colours(u32 *to, const u8 *y, const u8 *uv, int n)      /* one u and v 
     vst4q_u8((u8 *)to, out);
   }
 }
+
+/* Fixed point, eight fractional bits. Round once per axis. The 16-bit arithmetic
+ * wraps in the middle but the final sum is between 0 and 255 * 256. */
+static inline uint8x8_t blend(uint8x8_t a, uint8x8_t b, uint8x8_t weight)
+{
+  return vrshrn_n_u16(vmlal_u8(vmlsl_u8(vshll_n_u8(a, 8), a, weight), b, weight), 8);
+}
+
+/* For 768 -> 640, every 80 output bytes use 96 input bytes. Each group of
+ * 16 fits in a 24-byte table, including the last group's right neighbour.
+ * The same five groups repeat for NV12 chroma, with pairs kept together. */
+typedef struct { int start; u8 left[16], weight[16]; } group;
+static void prepare(group *g, int step)
+{
+  for (int i = 0; i < 5; i++) {
+    g[i].start = i == 4 ? 72 : i * 16 / step * 6 / 5 * step;
+    for (int j = 0; j < 16; j++) {
+      int x = (i * 16 + j) / step, pos = ((2 * x + 1) * 6 * 128 + 2) / 5 - 128;
+      g[i].left[j] = (u8)((pos >> 8) * step + j % step - g[i].start);
+      g[i].weight[j] = (u8)pos;
+    }
+  }
+}
+
+static void six_to_five(u8 *to, const u8 *a, const u8 *b, int step, int fy)
+{
+  static group plan[2][5];                            /* display thread only */
+  group *g = plan[step - 1];
+  if (!g[4].start) prepare(g, step);
+  uint8x8_t dy = vdup_n_u8((u8)fy), next = vdup_n_u8((u8)step);
+  for (int i = 0; i < 8; i++, a += 96, b += 96) {
+    for (int j = 0; j < 5; j++, to += 16) {
+      uint8x8x3_t t;
+      for (int n = 0; n < 3; n++) {
+        int at = g[j].start + 8 * n;
+        t.val[n] = blend(vld1_u8(a + at), vld1_u8(b + at), dy);
+      }
+      for (int n = 0; n < 16; n += 8) {
+        uint8x8_t x = vld1_u8(g[j].left + n);
+        vst1_u8(to + n, blend(vtbl3_u8(t, x), vtbl3_u8(t, vadd_u8(x, next)), vld1_u8(g[j].weight + n)));
+      }
+    }
+  }
+}
+
+static int mix(int a, int b, int weight) { return a + (((b - a) * weight + 128) >> 8); }
+
+/* Source and destination dimensions in luma pixels. k counts rows in this
+ * plane. step is 1 for Y, 2 for UV. Never enlarge either axis. */
+void row_smaller(u8 *to, const u8 *src, int w, int h, int dw, int dh, int k, int step)
+{
+  int stride = w;
+  h /= step; dh /= step;
+  int y = ((2 * k + 1) * h * 128 + dh / 2) / dh - 128;
+  int y0 = y >> 8, y1 = y0 + 1 < h ? y0 + 1 : h - 1, fy = y & 255;
+  const u8 *a = src + y0 * stride, *b = src + y1 * stride;
+  if (w == 768 && dw == 640) { six_to_five(to, a, b, step, fy); return; }
+  /* Other decoder sizes or a smaller layer. Carry the remainder so that the
+   * last sample is as accurate as the first, without dividing per pixel. */
+  w /= step; dw /= step;
+  int inc = w * 256 / dw, rem = w * 256 % dw;
+  int pos = (w * 128 + dw / 2) / dw - 128, err = (w * 128 + dw / 2) % dw;
+  for (int i = 0; i < dw; i++) {
+    int x0 = pos >> 8, x1 = x0 + 1 < w ? x0 + 1 : w - 1;
+    for (int j = 0; j < step; j++) {
+      int l = x0 * step + j, r = x1 * step + j;
+      *to++ = (u8)mix(mix(a[l], b[l], fy), mix(a[r], b[r], fy), pos & 255);
+    }
+    pos += inc; err += rem;
+    if (err >= dw) { err -= dw; pos++; }
+  }
+}

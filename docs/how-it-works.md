@@ -41,6 +41,11 @@ Its place is remembered, but looked for anew before each write, and nothing is w
 
 How many pictures really come is up to the iPhone.
 
+The XC90 port adapts [alew3's changes through bad080e](https://github.com/alew3/Sensus-CarPlay-Core/commit/bad080ee59a589d51744401c8b651249a90ce382)
+for switching pages, wireless adapters, the driver display and messages from the car. `whose_page()` restores the car's size for its own page and
+keeps that choice in `data\theirs`. Opening the app again restores its requested size for the next connection. An IHU 3.0 waits for a session to
+finish connecting before attempting a restart for the larger size.
+
 ## 2. Getting the picture
 
 The iPhone sends video only while CarPlay is on the screen. The menu says so with a call through shared memory
@@ -59,7 +64,12 @@ When the menu says something else (camera, call, message), the screen is the car
 
 Who has the screen is one state, `phase` in `core/carplay.c`: `IDLE` → `CONNECTING` → `WAITING` → `OURS` → `LENT` → `WAITING`. `LENT` is the camera, a call or a
 dark screen. What leads from one to the next is what `DiPO.exe` has noted, which stays until the menu's next word. `DiPO.exe` gives no signal that
-the core could wait for without taking it from the car, so the core looks every 4 ms whether the menu has made a call, and then reads what is noted; no step depends on how soon it sees it.
+the core could wait for without taking it from the car, so the active loop checks for menu calls every 4 ms. On an idle IHU 3.2 the loop can sleep for 8 ms.
+
+On an IHU 3.2 a wireless adapter may start video before it is asked. `note_early()` records ownership during connection so the menu leaves this
+page open. `note_again()` handles the second stream when the adapter switches from its own picture to the iPhone. The main decoder queue holds up to
+128 pictures during startup. Once the queue drains, only the first 24 slots keep their buffers. An adapter may keep the screen when the app is hidden, while the ring guard continues to protect the car's player.
+If a message covers full view, the page receives the same loan signal as for a call. The return signal lasts one second for a message.
 
 At the end of the camera or a call the menu sometimes says "CarPlay", though another app was there before. `DiPO.exe` then notes the screen as
 the car's, asks the iPhone, and has the menu switch to the car's own CarPlay page as soon as the iPhone answers. This ended the app in 2 of 5
@@ -175,8 +185,22 @@ sort (`OMX.RENESAS.INDEX.PARAM.VIDEO.REORDER`, 7F004000, read out of its `libomx
 
 ## 6. The map on the driver display
 
-Off until an app calls `dim_map()`. From [Lysview 2.0](https://github.com/Zephyre195/lysviewv2.0) by Zephyre195, whose author has run it in a car. With
-the changes below it has run in an XC40 too.
+Off until an app calls `dim_map()`. The earlier implementation from [Lysview 2.0](https://github.com/Zephyre195/lysviewv2.0) by Zephyre195
+has run in a car, as has the upstream version in an XC40. The XC90 changes have only been tested on a PC.
+
+On an IHU 3.2 the phone is asked for 768 × 464 pixels at up to 30 frames per second, even with the saved 60 fps preference.
+This adds 45% more pixels per frame. The advertised display measures 138 × 83 mm, with a 538 × 422 safe area starting at (115, 21).
+The drawing thread reduces the NV12 rows to 640 × 384 with bilinear interpolation before the NEON colour conversion. On a 640 × 480 display
+the map occupies rows 40 through 423. An IHU 3.0 still requests 640 × 384 at 15 pictures a second.
+
+On an IHU 3.2, if the main stream carries the advertised map size, `map_middle()` records the adapter before the main decoder checks its width limit.
+Up to four fingerprints are kept in `data\map-not-0` through `data\map-not-3`. A match skips the second screen for that adapter on reconnect
+(`DIM_NOT_THIS`). Ambiguous identification can turn the map off globally (`DIM_MIXED_UP`). The first of SETUP and `/info` determines
+the offer for both. After a USB replug the new server has no fingerprint until SETUP. If `/info` offers the map first, a mix-up
+on that connection yields `DIM_NOT_THIS` even for a previously learned adapter. Turning the map off and back on clears the saved
+fingerprints so a replacement adapter can try again on its next connection.
+
+An orderly exit withdraws the offer for new connections immediately. Following a forced exit it expires after 15 seconds without a heartbeat.
 
 * **Asking for it** (`into.c`, `inside.c`, `map.c`). An iPhone draws a map of its own for a car's instrument cluster if the car names a second screen when it
   connects. The car's `DipoClient.dll` does not, so a piece of code is put into `DiPO.exe`'s memory, and two pointers in the library's server, which
