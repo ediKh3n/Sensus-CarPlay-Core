@@ -214,19 +214,29 @@ void turn_lent_end(void)
 
 int turn_news(u32 now) { return menu_spoke(now) && dipo_word(dipo_at->status) != (turn_phase == OURS ? turn_said : SAID_CARPLAY); }
 
-/* A popup also demotes the page to a tile. Unlike a camera loan there is
- * no CarPlay word to swallow. Allow a second for the page to return. */
+/* A popup can send the page to the tile even without a stream. On a 3.2 the same
+ * goes for the camera, a call or a dark screen. Report these without taking
+ * ownership or touching the menu. Actual loans have their own end in turn_lent_look(). */
 void turn_message(u32 now)
 {
+  enum { MESSAGE = 1, CAMERA };
   static int seen;
   turn_loan_past(now);
   if (turn_phase == LENT) { seen = 0; return; }
-  if (dipo.status == SAID_POPUP) {
-    if (carplay_where == PLACE_FULL) { seen = 1; loan_to(LASTS); }
+  if (dipo.status == SAID_CAMERA || dipo.status == SAID_CALL || dipo.status == SAID_OFF) {
+    if (!carplay_plane && turn_phase < WAITING && carplay_wants && (turn_is_lent() || seen == CAMERA)) {
+      seen = CAMERA;
+      if (carplay_lent != 1) loan_to(LASTS);
+    }
     return;
   }
-  if (!seen || dipo.status == SAID_CAMERA || dipo.status == SAID_CALL || dipo.status == SAID_OFF) return;
+  if (dipo.status == SAID_POPUP) {
+    if (!seen && carplay_where == PLACE_FULL) seen = MESSAGE;
+    if (seen && carplay_lent != 1) loan_to(LASTS);
+    return;
+  }
+  if (!seen) return;
+  loan_to(seen == MESSAGE && dipo.status == SAID_CARPLAY ? NO_LOAN : PAST);
+  if (seen == MESSAGE) loan.since = now - (PAST_MS - 1000);
   seen = 0;
-  loan_to(dipo.status == SAID_CARPLAY ? NO_LOAN : PAST);
-  loan.since = now - (PAST_MS - 1000);
 }

@@ -286,19 +286,38 @@ int map_gap(void) { return asked_rate() > 30 ? 15 : 30; }  /* ms from one pictur
 
 /* The middle screen comes first. Step 1: the map is not drawn any more, and the car's own is there again. Step 2: it is not decoded any more
  * either, which is not to be undone before the iPhone connects anew. */
+enum { CALM_MS = 10000, MOST_RETURNS = 3 };
+static int returns;                                    /* in this phone session, even if the map stream restarts */
+static u32 calm;                                       /* since when the middle screen has kept up without drawing the map */
 static void step_aside(const char *why)
 {
-  strikes = 0;
+  strikes = 0; calm = 0;
   if (!slow++) { LOGE("[map] the middle screen falls behind beside it (%s): not drawn any more", why); display_show(0); }
   else { LOGE("[map] and still does (%s): not decoded any more either", why); stop(); over = 1; }
 }
-/* at once: pictures of the middle screen wait for their decoder. Not in its first three seconds, as they wait there until the decoder is open */
+/* Pictures can arrive in a burst as the decoder opens or the camera gives the screen back.
+ * LIVE_YES can stay set throughout a loan. lent == 2 already counts as time after it. */
 static void look_at_middle(u32 now)
 {
   static u32 live_since, full_since;
-  if (carplay_live != LIVE_YES) { live_since = full_since = 0; return; }
+  if (!stream || slow > 1 || carplay_live != LIVE_YES || carplay_lent == 1) {
+    live_since = full_since = calm = 0; strikes = 0;
+    return;
+  }
   if (!live_since) live_since = now | 1;
-  if (!stream || slow > 1 || now - live_since < 3000 || carplay_waits() <= 10) { full_since = 0; return; }
+  int grace = (int)(now - live_since) < 3000;
+  if (grace && !slow) { full_since = 0; return; }
+  int waiting = carplay_waits();
+  /* After step 1 decoding continues. Start over on any sign of trouble, even a short queue. */
+  if (slow && returns < MOST_RETURNS) {
+    if (strikes || waiting > 4) calm = 0;
+    else if (!calm) calm = now | 1;
+    else if ((int)(now - calm) >= CALM_MS) {
+      calm = 0; slow = 0; returns++;
+      LOG("[map] the middle screen has kept up for %d s: drawn again, time %d", CALM_MS / 1000, returns);
+    }
+  }
+  if (grace || waiting <= 10) { full_since = 0; return; }
   if (!full_since) full_since = now | 1;
   if ((int)(now - full_since) >= (slow ? 300 : 100)) { full_since = 0; step_aside("its pictures wait"); }
 }
@@ -306,7 +325,7 @@ static void look_at_middle(u32 now)
 void dim_watch(u32 came, u32 decoded, u32 drawn)
 {
   int bad = (came >= 10 && decoded * 100 < came * 85) || (came >= 30 && drawn < 20);
-  if (!on || !stream || slow > 1 || !bad) { strikes = 0; return; }
+  if (!on || !stream || slow > 1 || carplay_lent == 1 || !bad) { strikes = 0; return; }
   LOG("[map] the middle screen does badly beside it: a second, %u came, %u decoded, %u drawn", came, decoded, drawn);
   if (++strikes == 2) step_aside("on the whole");
 }
@@ -331,7 +350,7 @@ void map_beat(u32 now, int session)                    /* session: 3, 4: an iPho
   static u32 looked_back;
   if (look_back && now - looked_back >= 1000) { looked_back = now; look_back = !carplay_plane && !display_left(); }
   if (changed) {
-    changed = 0; tries = 0; slow = slow > 1 ? slow : 0; strikes = 0;
+    changed = 0; calm = 0; tries = 0; slow = slow > 1 ? slow : 0; strikes = 0;
     if (forget_adapters) {                             /* only this thread owns the list and the DiPO.exe connection */
       forget_adapters = 0;
       before = asks_for_map = 0;
@@ -360,6 +379,7 @@ void map_beat(u32 now, int session)                    /* session: 3, 4: an iPho
   if (!active) {
     if (!dipo_peek(AT(infos), &is, sizeof is) || !tell(1)) { map_gone(); return; }
     if (!dipo_peek(AT(who), &it, sizeof it)) return;
+    if (is.sessions != was.sessions) returns = 0;
     was = is; active = 1; since = now; lost = !is.port;      /* no port: whoever sent what is there has gone, and the phone that is there now has asked for no map */
     stream = is.came != is.ended && !lost;             /* turned on again, or the app was started anew, while it is sent */
     told = stream ? (int)is.sent_fps : -1;
@@ -382,6 +402,7 @@ void map_beat(u32 now, int session)                    /* session: 3, 4: an iPho
     if (memcmp(&is, &was, sizeof is))
       LOG("[map] told %u times, connected %u, asked for streams %u, for the map %u; the stream has come %u, ended %u; port %u, kind of key %u, bad %u, error %x", is.infos, is.sessions, is.setups, is.asked, is.came, is.ended, is.port, is.sealed, is.bad, is.error);
     if (is.ended != was.ended) say_end();
+    if (is.sessions != was.sessions) { returns = 0; calm = 0; }
     if (is.sessions != was.sessions || is.setups != was.setups) {
       u32 then = it.who;
       if (dipo_peek(AT(who), &it, sizeof it) && (it.who != then || is.sessions != was.sessions))
@@ -396,7 +417,7 @@ void map_beat(u32 now, int session)                    /* session: 3, 4: an iPho
     }
     if (!phone) held = 0; else if (!held) held = now | 1; else if (now - held > 20000 && now - held < 21000) { tries = 0; map_trying(0); }
     if (tries > 3) { was = is; tell(0); active = 0; give_up(DIM_GIVEN_UP); return; }
-    if (is.came != was.came) { stop(); begin(now); lost = 0; slow = strikes = 0; }
+    if (is.came != was.came) { stop(); begin(now); lost = 0; calm = 0; slow = strikes = 0; }
     stream = is.came != is.ended && !lost;
     if (!stream) stop();
     was = is;
@@ -441,7 +462,7 @@ void map_middle(int w, int h)                          /* the middle screen's pi
   give_up(DIM_MIXED_UP);
 }
 
-void map_gone(void) { stop(); stream = active = 0; there = before = asks_for_map = 0; if (on) dim_state = DIM_WAITS; }      /* DiPO.exe has ended, and with it all that was in it */
+void map_gone(void) { stop(); calm = 0; returns = 0; stream = active = 0; there = before = asks_for_map = 0; if (on) dim_state = DIM_WAITS; }      /* DiPO.exe has ended, and with it all that was in it */
 /* An orderly end: the unit did not go down, so no mark may tell the next start that it did. The map's decoder takes its own away as it closes, and
  * map_closed() waits for that only if it has been stopped. */
 void map_end(void) { stop(); map_trying(0); map_asking(0); }

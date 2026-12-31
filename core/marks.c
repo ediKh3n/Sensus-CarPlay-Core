@@ -42,7 +42,6 @@ void marks_map(void)
   map_was_on(rate);
 }
 
-enum { SETTLE_MS = 60000 };
 u32 marks_trying;
 int marks_size_may(void)
 {

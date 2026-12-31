@@ -81,6 +81,16 @@ static void size_put_back(int size)
 }
 
 volatile int size_theirs;
+static int mark_again;
+void size_gone(u32 elapsed)
+{
+  /* Discard pending writes for the old process. Only retry after a stable
+   * run with our size. A short run still needs a tap: a wireless disconnect
+   * alone cannot distinguish a user unplugging from a crash loop. */
+  mark_again = !size_theirs && carplay_size == 2 && !marks_trying && elapsed > SETTLE_MS;
+  size_wish = mark_again;
+}
+
 void size_restore(void)
 {
   int size = carplay_size;
@@ -119,9 +129,15 @@ void size_page(u32 now)      /* after each look */
   } else if (!size_theirs && (page || none)) {
     LOG("[car] %s: iPhones get the size for that", page ? "the car's own CarPlay has been opened" : "this app is closed and the iPhone unplugged, so the next one comes up on the car's own CarPlay page");
     size_theirs = carplay_size || size_wish > 0 ? 2 : 1;
-    size_wish = 0;
+    size_wish = mark_again = 0;
     size_restore();
     marks_trying = 0; keep_mark(L"full-try", 0);                  /* our size is not there any more, so nothing can go down with it */
+  }
+  /* DiPO.exe may have gone because the unit is shutting down. Start the
+   * new trial minute only with the next phone, not at shutdown. */
+  if (mark_again && dipo.session > 1) {
+    mark_again = 0;
+    if (!size_theirs && (carplay_size || size_wish > 0)) marks_size_may();
   }
   if (page && !kept) { keep_mark(L"theirs", 1); kept = 1; }
 }

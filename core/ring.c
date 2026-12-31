@@ -79,15 +79,28 @@ static DWORD guard(void *unused)
   return 0;
 }
 
+/* The ring may be made after the first phone arrives. Never rewind one
+ * already opened by a request for pictures. unit_mapping briefly creates a
+ * mapping when none exists, so limit these background attempts. */
+void ring_prepare(u32 now)
+{
+  static u32 tries, last;
+  if (ring || tries >= 5 || (tries && now - last < 1000)) return;
+  tries++; last = now;
+  ring_open();
+}
+
 int ring_open(void)
 {
   if (!ring) {
-    volatile ring_map *r = unit_shared(L"DIPOQUEUEMEM");
+    HANDLE mapping;
+    volatile ring_map *r = unit_mapping(L"DIPOQUEUEMEM", &mapping);
     if (!r) return 0;
-    if (r->magic != 0x11435612) { LOGE("[ring] another form: %x", r->magic); return 0; }
-    ring_lock = CreateMutexW(0, 0, L"DIPOQUEUELOCK"); ring_event = CreateEventW(0, 0, 0, L"DIPOQUEUEEVENT");
+    if (r->magic != 0x11435612) { LOGE("[ring] another form: %x", r->magic); UnmapViewOfFile((const void *)r); CloseHandle(mapping); return 0; }
+    if (!ring_lock) ring_lock = CreateMutexW(0, 0, L"DIPOQUEUELOCK");
+    if (!ring_event) ring_event = CreateEventW(0, 0, 0, L"DIPOQUEUEEVENT");
     if (!ring_news) ring_news = CreateEventW(0, 0, 0, 0);
-    if (!(picture = ihu_alloc(RING)) || !ring_lock || !ring_event || !ring_news) return 0;
+    if (!ring_lock || !ring_event || !ring_news || !(picture = ihu_alloc(RING))) { UnmapViewOfFile((const void *)r); CloseHandle(mapping); return 0; }
     ring = r;
     if (thread_start("guard", guard, 0, 0, 100)) {
       guarded = &r->used;

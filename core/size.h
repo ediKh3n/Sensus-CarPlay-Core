@@ -6,6 +6,7 @@ extern volatile int size_wish;                         /* 1: the large size, -1:
 extern int size_between;                               /* the iPhone's session has been ended by rejoin30.c, and the next one has not begun */
 extern volatile int size_theirs;                       /* 1: the OEM page was last, 2: restore full size on return */
 void size_restore(void);
+void size_gone(u32 elapsed);                           /* how long this DiPO.exe lasted */
 void size_page(u32 now);
 void size_rate(u32 fps);
 int size_known(const u32 *v, int n);                   /* the first n of width, height, both in mm, features, pictures a second. 1: ours, 0: the unit's, -1: neither */

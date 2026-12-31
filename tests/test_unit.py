@@ -29,6 +29,8 @@ STORIES += [s + "_30" for s in ("older", "map", "mapsmall", "maplook", "maplookl
                                 "drawnwell", "drawncut", "drawnturn", "drawnpile", "drawnfails", "drawnslower",
                                 "takes", "takescamera", "takescall", "takesmenu", "takesend", "takesnew", "takeslate", "noyes", "noyessoon", "noyeslate", "noyesnever", "noyesafter", "noyescamera", "noyescall", "noyesmenu", "noyesend", "noyescovered", "noyesnew",
                                 "adapter", "adaptersoon", "adapterlate", "adapterterms", "adaptertwice", "adapternever", "adapteralways", "adaptercamera", "adaptercall", "adaptercovered", "adaptermenu", "adapterend", "adapterpulled", "adapterhome", "adapterleft", "adapterstop", "adapterstopgo", "adapterslow", "adapternew", "adapterseen")] + ["race", "race2"]
+STORIES += [s + unit for s in ("leftalone", "gonelate") for unit in ("", "_30")]
+STORIES += ["mapcamera", "mapreturns", "mapcalm", "ownrace", "ringlater", "ringlater_30", "ringwrong", "reverse_none"]
 if "--shard" in sys.argv:                                                     # 2/6: only the second sixth of them, for several PCs at once
     i = sys.argv.index("--shard"); at, of = map(int, sys.argv[i + 1].split("/")); del sys.argv[i:i + 2]
     if not 1 <= at <= of: sys.exit("--shard is like 2/6")
@@ -2035,6 +2037,40 @@ def exits():
     came = updates = 0; advance(1000); return took
 
 
+def ringlater():
+    ring = Car.shared.pop("DIPOQUEUEMEM"); connected(); Car.shared["DIPOQUEUEMEM"] = ring; advance(3000)
+    Car.mem[Car.ASK_NOT] = 0; Car.menu(3); advance(3000)
+    check("the ring was made only after the iPhone had come: the unit's player gets none of the large pictures either", len(Car.sent) > 50 and Car.played == 0 and Car.player == "waits", (len(Car.sent), Car.played, Car.player))
+
+
+def ringwrong():
+    start(); w32(Car.DATA, 0); Car.connect(); advance(8500)
+    check("a foreign ring is left alone after five attempts", the_log().count("[ring] another form") == 5 and not u32(Car.DATA))
+    check("no mapping handle is kept for a rejected ring", "DIPOQUEUEMEM" not in files.values())
+
+
+def anew(phone=1): Car.lives = False; running.remove("DiPO.exe"); advance(3000); Car.lives = True; running.insert(2, "DiPO.exe"); Car.stop(); Car.begin(); Car.put(Car.SESSION, phone); advance(5000)
+
+
+def gonelate():
+    connected(); live(); advance(62000)
+    anew(); check("the unit starts DiPO.exe anew, and that one has the unit's own size: ours is set again, without a tap", now_is("car", "size") == (1, 2) and picture_size() == Car.OURS, (props, picture_size()))
+    mark = lambda: os.path.exists(real(HOME + "data\\full-try"))
+    check("no new crash marker while the unit may be shutting down", not mark())
+    Car.connect(); check("so the iPhone comes back with the full size", until(lambda: props["pictureHeight"] == 856, 9000) and Car.size == Car.OURS[:2], (props, Car.size))
+    check("the new attempt is marked once the phone comes", mark())
+    anew(); check("that one has ended within a minute of it: the next is left alone", now_is("car", "size") == (1, 0) and picture_size() == Car.UNIT, (props, picture_size()))
+    Car.connect(); check("and the iPhone is small", until(lambda: props["pictureHeight"] == 480, 9000) and props["size"] == 0, props)
+    Car.unplug(); advance(1500); check("a disconnect alone cannot override the safety fallback", picture_size() == Car.UNIT, picture_size())
+    press(1, 1); advance(1000); check("a tap still sets the full size", picture_size() == Car.OURS, picture_size())
+
+
+def leftalone():
+    """DiPO.exe ends each time that its first iPhone is just connecting: the size is in the settings, and not noted down for the ones after it yet"""
+    start(before=lambda: Car.put(Car.SESSION, 2)); place(4); advance(900); check("the first one has the full size", picture_size() == Car.OURS, picture_size())
+    sizes_ = [(anew(2), picture_size()[1])[1] for _ in range(3)]; check("it has ended within a minute of it: the next ones are left alone", sizes_ == [480] * 3, sizes_)
+
+
 def own():
     connected(); Car.mem[Car.ASK_NOT] = 0; Car.menu(3); advance(3000)
     check("the unit's own CarPlay view asks for the large picture: its player gets none of it", Car.stream and len(Car.sent) > 50 and Car.played == 0 and Car.player == "waits", (len(Car.sent), Car.played, Car.player))
@@ -2158,6 +2194,16 @@ def ownback():
     check("to another page: the car has its screen back", who() in ((0, False, 0), (0, False, 1)), who())
     place(4); advance(1000); Car.unplug(); advance(1500); Car.connect(); advance(1500); Car.menu(3); advance(500); shows("an iPhone with the full size", 856)
     place(2); Car.menu(3); advance(1500); check("that page could not show it, so the phone does not go on with it", who() in ((0, False, 0), (0, False, 1)), who())
+
+
+def ownrace():
+    """the same tap closes this page and opens the car's own CarPlay: the menu's word for that one comes at any moment around it. Not for a 3.0, see word_may_come()"""
+    connected(first_size=False); Car.mem[Car.ASK_NOT] = 0; Car.menu(3); advance(2000); lost = []
+    for ms in range(94, 118):                                                  # this page is gone at 100
+        Car.menu(Car.OTHER); place(4); advance(300); press(2, 1); shown = until(lambda: props["live"] == 2, 9000)
+        soon_done.append((now + ms, lambda: Car.menu(3))); place(2); n = Car.played; advance(3000)
+        if not (shown and Car.stream and Car.get(Car.SCREEN + 0x1C) == 3 and Car.played > n + 60): lost.append((ms, shown, Car.stream, Car.get(Car.SCREEN + 0x1C)))
+    check("whenever it comes, the car's own CarPlay has the picture", not lost, lost)
 
 
 def ownend():
@@ -2650,6 +2696,31 @@ def iphoneleaves():
     press(2, 1); comes("the button"); advance(2000); pulled(runs=True); Car.connect(); page_asks(); comes("unplugged, and the stream ends last. Connected again")
 
 
+def reverse_none():
+    """the camera with nothing plugged in. At its end the unit puts this app from full view on the home screen, a moment before the menu says what is there now (30 to 160 ms, five times of five in the logs of a car). The page
+    goes back to full view by itself after a loan of the screen, so it is told of one, as with CarPlay on the screen"""
+    start(); place(4); press(2, 1); advance(900)
+    def ends(*after, tile=True):                                    # the tile first, then the menu's word. The core looks four times a second, and so does the page
+        if tile: place(3); advance(50)
+        for v in after[:-1]: Car.menu(v); advance(250)
+        Car.menu(after[-1]); advance(600); return props["lent"]
+    def over(name): advance(1900); a = props["lent"]; advance(1200); check(name + ": for three seconds, and no longer", (a, props["lent"]) == (2, 0), (a, props))
+    for first, ms, name in ((0, 2500, "the camera"), (0, 20400, "the camera, for long"), (1, 9000, "a call"), (4, 5000, "a dark screen")):
+        for after in ((2, 6), (6,), (3,)):
+            Car.menu(first); advance(600); a = props["lent"]; advance(ms - 600); b = props["lent"]; said = ends(*after)
+            check("%s, and then %s: the page is told while it is there, and after it" % (name, after), (a, b, said) == (1, 1, 2), (a, b, said)); place(4); over(name); Car.menu(6); advance(600)
+    Car.menu(0); advance(250); check("a short look back", ends(6) == 2, props); place(4); over("a short look back")
+    place(3); advance(500); Car.menu(0); advance(3000); a = props["lent"]; check("opened in the tile: the page is told too, as it asks for full view only after that", (a, ends(6, tile=False)) == (1, 2), (a, props)); place(4); over("in the tile")
+    Car.menu(0); advance(2500); place(3); Car.menu(5); advance(1300); a = props["lent"]; check("a message comes right after it: not over yet, and then it is", (a, ends(6, tile=False)) == (1, 2), (a, props)); place(4); over("after that message")
+    Car.menu(5); advance(400); Car.menu(0); advance(2500); a = props["lent"]; check("the camera comes during a message", (a, ends(6)) == (1, 2), (a, props)); place(4); over("after a message")
+    press(2, 0); place(2); Car.menu(0); advance(3000); check("closed: nothing is said", (props["lent"], ends(6, tile=False)) == (0, 0), props); place(4); press(2, 1); advance(600)
+    check("nothing was said to the unit", not Car.says and not Car.asked_menu, (Car.says, Car.asked_menu))
+    for name, come in (("an iPhone", Car.connect), ("an adapter", Car.adapter)):
+        Car.menu(0); advance(1000); come(); page_asks(); advance(1500); check(name + " comes while the camera is on: nothing is asked for", props["lent"] == 1 and props["live"] != 2 and not Car.asked_menu, (props, Car.asked_menu))
+        check("the camera is over", ends(6) == 2, props); place(4); drawn.pop("at", None); press(2, 1); comes(name); advance(4000); check("and so is that", props["lent"] == 0, props)
+        Car.menu(0); advance(1500); a = props["lent"]; Car.unplug(); advance(2000); b = props["lent"]; check(name + " is unplugged while the camera is on: it is there still", (a, b, ends(6)) == (1, 1, 2), (a, b, props)); place(4); press(2, 1); over("without " + name)
+
+
 def popup():
     """a message of the car's, as when something is plugged in: 1.3 seconds later the unit has put this app from full view on the home screen, and the message is over 0.4 seconds after that (in the log of a car). The page
     goes back to full view by itself after a loan of the screen, so it is told of one"""
@@ -2947,6 +3018,41 @@ def mapchip():
 def mapkeys():
     map_on(30, paired=0, pictures=20); advance(2500)
     check("an iPhone with the older kind of key", props["dim"] == 5 and look_at(19) < 4, (props, look_at(19)))
+
+
+def mapcamera():
+    """from the log of a car: after the camera all pictures of a second come at once, and the decoder needs up to 0.2 s for the first ones"""
+    map_on(30); advance(1200); live(); check("the map is there", until(lambda: props["dim"] == 5, 3000), props); advance(4000)
+    for word, wait in ((0, 2700), (0, 6000), (1, 4000)):
+        n = the_log().count("[ring] settings in"); Car.menu(word); advance(wait); Car.menu(3)
+        back = until(lambda: the_log().count("[ring] settings in") > n, 6000); Decoder.delay = 390; advance(390); Decoder.delay = 0; advance(2000)
+        check("menu %d for %d ms, and its end with a jam: the map stays" % (word, wait), back and "falls behind" not in the_log() and now_is("dim", "live") == (5, 2), (back, props, the_log()[-500:]))
+    advance(1000); Decoder.delay = 25; behind = until(lambda: props["dim"] == -5, 2000); Decoder.delay = 0
+    check("falling behind after the three-second grace still takes it away", behind, props)
+
+
+def mapreturns():
+    """the middle screen falls behind for a moment: the map comes back by itself, three times for each connection"""
+    map_on(30); advance(1200); live(); check("the map is there", until(lambda: props["dim"] == 5, 3000), props); advance(4000)
+    for i in range(4):
+        Decoder.delay = 25; behind = until(lambda: props["dim"] == -5, 3000); Decoder.delay = 0
+        check("it falls behind, time %d: the map goes" % (i + 1), behind, props)
+        advance(9500); check("not before ten seconds", props["dim"] == -5, props)
+        advance(4500); check("back by itself" if i < 3 else "but not a fourth time", now_is("dim", "live") == ((5, 2) if i < 3 else (-5, 2)), props)
+    leaves(); press(4, 60); Dim.server(); advance(200); Dim.connect(); Car.connect(); advance(1200); press(2, 1)
+    check("the iPhone's next connection has it again", until(lambda: props["dim"] == 5, 6000), props)
+    advance(4000); Decoder.delay = 25; behind = until(lambda: props["dim"] == -5, 3000); Decoder.delay = 0
+    check("the new session gets a fresh allowance at 60 fps", behind and until(lambda: props["dim"] == 5, 14000) and props["dimRate"] == 60, props)
+
+
+def mapcalm():
+    """A popup interrupts the ten seconds, even with the 60 preference capped at 30 by supersampling."""
+    map_on(60, scale=3); advance(1200); live(); advance(4000)
+    Decoder.delay = 25; behind = until(lambda: props["dim"] == -5, 3000); Decoder.delay = 0
+    check("temporarily hidden, with the chosen rate and scale intact", behind and now_is("dimRate", "dimScale") == (60, 3), props)
+    advance(6500); Car.menu(5); advance(1500); check("a popup", props["lent"] == 1, props)
+    Car.menu(6); advance(5000); check("the old smooth seconds do not count", props["dim"] == -5, props)
+    check("the map returns at the same scale", until(lambda: props["dim"] == 5, 8000) and now_is("dimRate", "dimScale") == (60, 3), props)
 
 
 def mapslow():
@@ -4009,6 +4115,10 @@ globals()[STORY]()
 broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b"\xA5" * 16]
 check("no write behind a block of memory", not broken, broken)
 errors = [x for x in the_log().splitlines() if "ERROR" in x or " there is no " in x]
+if STORY in ("mapcamera", "mapreturns", "mapcalm"): errors = [x for x in errors if "[map] the middle screen falls behind beside it (its pictures wait)" not in x]
+if STORY in ("gonelate", "leftalone"): errors = [x for x in errors if "[car] DiPO.exe has ended" not in x]
+if STORY == "ringlater": errors = [x for x in errors if "[car] there is no shared memory DIPOQUEUEMEM" not in x]
+if STORY == "ringwrong": errors = [x for x in errors if "[ring] another form" not in x]
 if VERBOSE: print(the_log())
 check("no errors in the log but those expected", STORY in ("adapteralways", "drawncut", "drawnturn", "drawnpile", "drawnfails", "mapslow", "mapmixed", "mapmixedmax", "mapmixedsmall", "mapblind", "mapbehind", "mapaside", "mapforgets", "mapsame", "mapvaries", "ownback", "ownend", "ownturn", "eagerbusy", "keepsmore", "mapwrong", "mapdeaf", "mapother", "maplayout", "mapdown", "maptries", "mapdriver", "sharedown", "sharetwice", "directstart", "broken", "silent", "busy", "lastcall", "secondchance", "nothing", "gone", "stale", "other", "wrongplaces", "pinchother", "closed", "refused", "race", "race2", "toolate", "slow", "strange", "nolist", "notjoined", "nokey", "camerafirst", "covered", "notmade", "reverse_late", "rejoinpending", "rejoinsilent", "rejoinmutekept", "rejoinendjam", "rejoinlost", "rejointired", "rejoinmend", "rejoinmend2", "reverse_jam", "rejoinjam", "beginjam", "beginlost", "crossed") or CASE == "map_new" or not errors, errors)
 sys.exit(1 if fails else 0)

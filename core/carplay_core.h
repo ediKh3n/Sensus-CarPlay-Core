@@ -95,7 +95,7 @@ void carplay_fingers(int fingers);                     /* 2 or 1. Remembered for
  * which the driver has to have on show there. The middle screen comes first: when it falls behind, the map is turned off by itself. ---- */
 enum {
   DIM_MIXED_UP = -6,                                   /* as DIM_NOT_THIS, but the adapter cannot be told from an iPhone: the map is off for all, and CarPlay right from its next connection on */
-  DIM_TOO_SLOW,                                        /* the middle screen fell behind: off until the iPhone's next connection */
+  DIM_TOO_SLOW,                                        /* the middle screen fell behind: may return after ten smooth seconds */
   DIM_NO_DECODER,
   DIM_OTHER,                                           /* this unit has another DiPO.exe or DipoClient.dll than those it was made for. Nothing was changed */
   DIM_CLOSED,                                          /* DiPO.exe cannot be written */
