@@ -25,6 +25,10 @@ struct car {
   int told_late;                                       /* 1: what iPhones are told may be anything until the first one has connected */
   int unasked;                                         /* 1: for DiPO.exe it is news if a phone takes the screen without being asked, and it has the car's own page come up. So adapter.c and turn_hold() are on the watch for that. A 3.0 has phone_took_it() */
   int player_stays;                                    /* 1: the unit's own player lives on while this app shows the picture, and can go on with the stream: see turn_pass_on() */
+  int idle_loans;                                      /* the menu reports a camera, call or dark screen even without CarPlay */
+  u32 map_fps;                                         /* 0: the chosen rate, otherwise fixed by the capacity of the map decoder */
+  int map_scales;                                      /* the display can reduce a larger picture to its map window */
+  int (*map_restore)(void);                            /* reclaim a layer left by a forced exit, 0 if there is none */
   u32 (*told)(u32 client);                             /* where it has what the next iPhone is told; 0: nowhere yet */
   int (*told_forget)(int all);                         /* told() may have remembered it: it looks for it anew the next time. all: DiPO.exe has ended. Gives 1 if there was something to forget. 0: it never remembers */
   int (*allow)(u32 no_after, int back);                /* before the phone is asked: TAKE_... no_after: it has just said no, so many ms after it was asked; 0: it has not. back: that was ANSWER_BACK. 0: nothing has to be done */

@@ -1,5 +1,6 @@
 /* turn.c - see turn.h */
 #include "turn.h"
+#include "touch.h"
 
 int turn_phase;
 void turn_to(int next, const char *why)
@@ -91,7 +92,32 @@ void turn_lend(void)
 void turn_lend_alone(void) { loan.alone = 1; turn_lend(); }
 void turn_ours_comes(void) { loan_to(OURS_COMES); }
 int turn_was_alone(void) { int was = loan.alone; loan.alone = 0; return was; }
-void turn_loan_past(u32 now) { if (loan.state == PAST && (int)(now - loan.since) > PAST_MS) loan_to(NO_LOAN); }
+/* A popup can send the page to the tile even without a stream. On a 3.2 the same
+ * goes for the camera, a call or a dark screen. Report these without taking
+ * ownership or touching the menu. Actual loans have their own end in turn_lent_look(). */
+void turn_message(u32 now, int wants)
+{
+  enum { MESSAGE = 1, CAMERA };
+  static int seen;
+  if (loan.state == PAST && (int)(now - loan.since) > PAST_MS) loan_to(NO_LOAN);
+  if (turn_phase == LENT) { seen = 0; return; }
+  if (dipo.status == SAID_CAMERA || dipo.status == SAID_CALL || dipo.status == SAID_OFF) {
+    if (dipo_at->kind->idle_loans && turn_phase < WAITING && wants && (turn_is_lent() || seen == CAMERA)) {
+      seen = CAMERA;
+      if (carplay_lent != 1) loan_to(LASTS);
+    }
+    return;
+  }
+  if (dipo.status == SAID_POPUP) {
+    if (!seen && carplay_where == PLACE_FULL) seen = MESSAGE;
+    if (seen && carplay_lent != 1) loan_to(LASTS);
+    return;
+  }
+  if (!seen) return;
+  loan_to(seen == MESSAGE && dipo.status == SAID_CARPLAY ? NO_LOAN : PAST);
+  if (seen == MESSAGE) loan.since = now - (PAST_MS - 1000);
+  seen = 0;
+}
 void turn_loan_forget(void) { loan_to(NO_LOAN); }
 
 /* As the screen is already noted as the phone's, DiPO.exe asks the phone but does not ask the menu to switch to its own CarPlay page,

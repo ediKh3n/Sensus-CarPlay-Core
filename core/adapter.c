@@ -62,7 +62,13 @@ static void meets(void)
 /* ---- what carplay.c asks and tells ---- */
 int adapter_has_it(void) { return next.state && !next.ran && dipo.session == 4 && dipo.stream; }
 int adapter_comes(void) { return next.state == LET_GO; }
-void adapter_waited(void) { if (phone.is == UNKNOWN && !phone.sent) phone.is = IPHONE; }
+void adapter_waited(void)
+{
+  if (phone.is != UNKNOWN || phone.sent) return;
+  phone.is = IPHONE;
+  map_iphone();                                        /* an iPhone may have the same SETUP fingerprint as an excluded adapter */
+}
+int adapter_known(void) { return phone.is == ADAPTER; }
 void adapter_asked(int had) { if (had) is_adapter("it has taken the screen by itself, and is not asked"); next_to(NOTHING, 0); }
 void adapter_gone(int ends) { next_to(NOTHING, 0); turn_not_ahead(ends); if (!ends) phone.is = UNKNOWN; }
 
@@ -107,11 +113,15 @@ static void nobody_asks(u32 now, int here)
   is_adapter("it has taken the screen by itself, and nobody here shows it");
   next_to(NOTHING, now);
 }
-/* A new stream has begun within 1.2 seconds in cars, each time. An adapter is given more, one that may be an iPhone is not */
+/* Mini Ultra let go, then took the screen again after 1261 and 1294 ms (view-0029/0030).
+ * Allow 2.5 s for that second stream even when it was plugged in before this app.
+ * The shorter note after the car takes the screen (RETURNS) is unchanged. */
 static u32 waited_for(void)
 {
-  enum { CONNECTS_MS = 5000, ADAPTER_MS = 5000, PERHAPS_MS = 1200 };
-  return next.state == CONNECTS ? CONNECTS_MS : phone.is == ADAPTER ? ADAPTER_MS : PERHAPS_MS;
+  enum { CONNECTS_MS = 5000, ADAPTER_MS = 5000, RETURNS_MS = 1200, LET_GO_MS = 2500 };
+  if (next.state == CONNECTS) return CONNECTS_MS;
+  if (phone.is == ADAPTER) return ADAPTER_MS;
+  return next.state == LET_GO ? LET_GO_MS : RETURNS_MS;
 }
 void adapter_beat(u32 now, int fresh, int here)
 {

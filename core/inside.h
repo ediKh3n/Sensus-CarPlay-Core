@@ -2,7 +2,9 @@
 #pragma once
 #include "util.h"
 
-enum { INSIDE_MAGIC = 0x50414D3C, INSIDE_ROOM = 512 << 10, INSIDE_RING = 1 << 20, INSIDE_SETTINGS = 512 };      /* the magic is raised with every change of this file or of inside.c */
+enum { INSIDE_MAGIC = 0x50414DE9, INSIDE_ROOM = 512 << 10, INSIDE_RING = 1 << 20, INSIDE_SETTINGS = 512 };      /* the magic is raised with every change of this file or of inside.c */
+enum { OFFER_BLIND = 2 };                              /* /info came before SETUP */
+enum { INSIDE_KNOWN = 4, INSIDE_WORDS = 24, INSIDE_NUMBERS = 3 };
 enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_OVER, HOOK_TELL, HOOK_ANSWER, HOOK_READER, HOOKS };      /* the last one: where our thread begins. An IHU 3.0 starts a thread as ARM code, whatever the address says */
 enum { DO_THREAD, DO_WAIT, DO_CLOSE, DO_ACCEPT, DO_RECV, DO_CLOSESOCKET, DO_IOCTL, DO_SELECT, DO_TICKS, DO_SLEEP, DO_READ, DO_ERROR, DOES };
 enum { END_NONE, END_CLOSED, END_ERROR, END_OURS, END_PIECE, END_PICTURE };      /* how the map's connection ended: the iPhone closed it; the network's error; we did, as the next one was asked for, as a piece was not as it can be, or as a picture could not be opened */
@@ -10,6 +12,8 @@ enum { END_NONE, END_CLOSED, END_ERROR, END_OURS, END_PIECE, END_PICTURE };     
 enum { ONE_BYTES = 5, FINGER_BYTES = 6, TWO_BYTES = 2 * FINGER_BYTES, SCREEN_BYTES = 119, OWN_MOST = 72 };
 enum { MISSED_NOTHING, MISSED_SESSION, MISSED_CALLER, MISSED_OTHER, MISSED_SCREEN, MISSED_TIE };      /* no session was seen; another caller; another session's; the library has no touch screen; that belongs to no or another session */
 enum { TOLD_NOTHING, TOLD_OWN, TOLD_ONE, TOLD_TWO };   /* what the iPhone that is connected has heard: nothing yet; of one finger, as no more was wanted; of one, though two were; of two */
+
+struct map_offer { u32 width, height, wide_mm, high_mm, fps, safe[4]; };
 
 /* Where things are, which differs between the units: in DipoClient.dll, counted from where that is loaded, and in its objects (into.c has the numbers) */
 typedef struct {
@@ -48,14 +52,15 @@ typedef struct {
   char key_url[12], key_features[20], alt[12], id[40];
   char areas[12], key_first[16], key_x[16], key_y[16], key_safe[12], show[8], extended[20], zoom[20], key_zoom[16];
   /* written by Lysview at any time */
-  volatile u32 on, key_wanted;                         /* on: the map; not before it has room and ring */
+  volatile u32 on, key_wanted;                         /* on: last heartbeat in ticks, zero when off */
   volatile u32 pinch;                                  /* from the next connection on */
   volatile u32 placed;                                 /* 1: where the picture is is known, and is whole. Without it there is no second finger */
   volatile u32 area[2], size[2], scale[2];             /* the picture's corner on the screen, how large it is for touches, and 32767 / size, times 65536 */
-  char url[96];
+  char url[160];
   volatile int zoom_to;                                /* steps closer, or below 0 further away, from where the iPhone begins */
   /* written inside */
   volatile u32 infos, sessions, setups, asked, came, ended, bad, port, error, sealed;
+  volatile u32 sent_w, sent_h, sent_mm, sent_fps;      /* the last /info, even after the app changes the next offer */
   volatile u32 end_how, end_what, end_part, end_at;    /* of the last connection of the map that ended, written before `ended` counts it: END_...; the error, or the piece's bytes; how much of a piece had come, or its kind; GetTickCount */
   volatile u32 closing;                                /* we are closing it ourselves */
   volatile u32 missed;                                 /* MISSED_...: what was not as expected as this iPhone asked what the car has */
@@ -73,6 +78,13 @@ typedef struct {
   u8 settings[INSIDE_SETTINGS];                        /* the stream's last ones, for a Lysview that starts later */
   volatile u32 put;                                    /* counts all bytes ever put into the ring: { bytes, kind }, then the data, filled up to 4 */
   volatile u32 start;                                  /* what it was when this stream came */
+  /* last, so that nothing above moves: the library's functions work on aes to nonce, which have been at multiples of 16 in every car so far */
+  /* who connects, see who_is() */
+  char words[INSIDE_WORDS][32];                        /* written by Lysview */
+  volatile u32 not_for[INSIDE_KNOWN];                  /* written by Lysview at any time: those that are told of one screen only */
+  volatile u32 who, left_out, has, number[INSIDE_NUMBERS], from_mac;      /* of the one that connected last. left_out: it is one of those */
+  volatile u32 mixed;                                  /* written by Lysview: `sessions` when it saw that this one mixes up the two screens */
+  u32 offered, decided, by;                            /* offers(): 0, 1 or OFFER_BLIND; when decided; who has had the answer (BY_) */
 } inside;
 
 #ifdef __cplusplus

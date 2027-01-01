@@ -8,6 +8,7 @@
 
 enum { PAGE_OURS, PAGE_THEIRS };
 static int page = PAGE_OURS;
+static int mark_again;                                /* mark the next phone after a stable DiPO.exe restarts */
 static int large;                                      /* THEIRS: the large size is to come again after it */
 
 void page_remembered(void)
@@ -21,7 +22,7 @@ void page_remembered(void)
 static void page_to(int next, const char *why)
 {
   int was = page;
-  page = next;
+  page = next; mark_again = 0;
   keep_mark(L"theirs", next == PAGE_THEIRS);
   if (was == PAGE_OURS) large = carplay_size == 1 || carplay_size == 2;
   if (size_wish > 0) large = 1;                        /* not done yet, or asked for just now */
@@ -39,8 +40,21 @@ static int menu_says_carplay(void)
   return last < 0 || last == SAID_CARPLAY;
 }
 
+/* A stable run with our size may be resumed when DiPO.exe starts again.
+ * An early failure still needs a tap. Start the new trial minute with a phone,
+ * since DiPO.exe can also restart as the unit shuts down. */
+void page_gone(u32 elapsed)
+{
+  mark_again = page == PAGE_OURS && carplay_size == 2 && !marks_trying && elapsed > SETTLE_MS;
+  size_wish = mark_again;
+}
+
 void page_look(int place)
 {
+  if (mark_again && dipo.session > 1) {
+    mark_again = 0;
+    if (page == PAGE_OURS && (carplay_size == 2 || size_wish > 0)) marks_size_may();
+  }
   enum { LEAVES_MS = 1000 };
   static int full;                                     /* it was in full view at the last look */
   static u32 left;                                     /* full view was left then, and the menu's word for what comes instead may be a little late. 0: that is over */

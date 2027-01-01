@@ -17,6 +17,7 @@ int adapter_lets_go(u32 now, int seen);                /* the screen has just be
 int adapter_comes(void);                               /* 1: that is still waited for */
 int adapter_stays(void);                               /* this app ends while its picture is shown, in the car's size: nobody would be there to note anything. 1: it keeps the screen, which is not given back then */
 void adapter_returns(u32 now);                         /* this app's picture has ended, though the app has not, and the car has taken the screen: an adapter would take it again */
+int adapter_known(void);                               /* this one has taken the screen by itself */
 void adapter_waited(void);                             /* it could have taken the screen, and has not: an iPhone */
 void adapter_asked(int had);                           /* the phone is asked now; had: it was not, as adapter_has_it() */
 void adapter_gone(int ends);                           /* DiPO.exe has ended; ends: this app does, and its note must not stay */

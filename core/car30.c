@@ -134,4 +134,4 @@ static int taken(u32 in)
   return TAKE_DONE;
 }
 
-const car car_30 = { "IHU 3.0", &plane_way, 0, 0, 1, 0, 0, told_first, 0, allow, taken, left_over, menu_was_first, &rejoin_30 };
+const car car_30 = { "IHU 3.0", &plane_way, 0, 0, 1, 0, 0, 0, 15, 0, 0, told_first, 0, allow, taken, left_over, menu_was_first, &rejoin_30 };

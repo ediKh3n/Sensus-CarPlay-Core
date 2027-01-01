@@ -85,7 +85,8 @@ class Ihu:
                        "-Xclang", "-target-feature", "-Xclang", "+no-movt", "-O2", "-ffreestanding", "-fno-builtin",
                        "-fno-stack-protector", "-mno-stack-arg-probe", "-fshort-wchar", "-Wno-unused-function", "-Wno-macro-redefined",
                        "-I", self.inc, "-I", os.path.join(sdk, "include")]
-        self.cxxflags = ["-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
+        # Zig 0.17 adds an unused -nostdinc++ on this freestanding target. Keep source warnings enabled.
+        self.cxxflags = ["-Wno-unused-command-line-argument", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
         self.libs = {}
 
     def _asm(self, name, text):

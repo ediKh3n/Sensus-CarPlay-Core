@@ -93,6 +93,8 @@ static void attach(void)
   if (!server || (hook[0] == copy && hook[2] == session)) return;
   if ((hook[0] != own_copy && hook[0] != copy) || (hook[2] != own_session && hook[2] != session)) return;
   /* a session of an earlier server is over, also one of which we have not seen the end */
+  static const u32 no_offer[3] = { 0 };               /* offered, decided, by */
+  if (!dipo_poke(AT(who), &none, 4) || !dipo_poke(AT(port), &none, 4) || !dipo_poke(AT(offered), no_offer, sizeof no_offer)) return;
   if (dipo_poke(AT(key_wanted), &none, 4) && dipo_poke(AT(client_session), &none, 4) && dipo_poke(AT(fingers), &none, 4) && dipo_poke(server + SERVER_SESSION, &session, 4) && dipo_poke(server + SERVER_COPY, &copy, 4)) LOG("[inside] in place, in the server at %x", server);
 }
 
@@ -110,6 +112,9 @@ static const u8 SCREEN[SCREEN_BYTES] = { 0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01,  ON
 
 static int install(void)                               /* 1: it is there; 0: not yet; below 0: INTO_... */
 {
+  u32 from = (u32)inside_begin & ~1u;                  /* a function's address has the lowest bit set: Thumb */
+  u32 data = (sizeof(inside) + 15) & ~15u;
+  u32 code = ((u32)inside_end & ~1u) - from, front = (data + code + 4095) & ~4095u;
   u32 hook[3] = { 0 }, server = server_now(hook), client = dipo_word(dipo_at->client), theirs = 0;
   if (!server) return 0;
   for (which = 0; which < LIBRARIES; which++) {
@@ -123,7 +128,11 @@ static int install(void)                               /* 1: it is there; 0: not
     for (which = 0; which < LIBRARIES; which++) if (dipo_peek(lib + LIBRARY[which].at.client, &theirs, 4) && theirs == client) break;
     if (which == LIBRARIES) return INTO_OTHER;
     into_has_map = LIBRARY[which].map;
-    if (head[0] == INSIDE_MAGIC) { into_at = thunk[2]; LOG("[inside] it is in DiPO.exe already, at %x", into_at); return 1; }
+    if (head[0] == INSIDE_MAGIC && head[1] == front) {
+      /* An earlier build with this magic had a shorter URL. Its code starts 64 bytes earlier. */
+      if (thunk[3] != thunk[2] + data + ((u32)inside_info - from)) { LOGE("[inside] incompatible resident layout at %x", thunk[2]); return INTO_OTHER; }
+      into_at = thunk[2]; LOG("[inside] it is in DiPO.exe already, at %x", into_at); return 1;
+    }
     LOG("[inside] an older one is in DiPO.exe, it is replaced");      /* its memory is left alone: the iPhone may be using it */
     /* the server's own pointers first, as attach() changes nothing that it does not know */
     u32 copy = lib + LIBRARY[which].at.copy, session = lib + LIBRARY[which].at.made;
@@ -135,8 +144,20 @@ static int install(void)                               /* 1: it is there; 0: not
   BOOL (*flush)(HANDLE, const void *, DWORD) = dll_function(core, "FlushInstructionCache");
   static const struct { int net; const char *name; } DOES_NAME[DOES] = { { 0, "CreateThread" }, { 0, "WaitForSingleObject" }, { 0, "CloseHandle" }, { 1, "accept" }, { 1, "recv" }, { 1, "closesocket" }, { 1, "ioctlsocket" }, { 1, "select" }, { 0, "GetTickCount" }, { 0, "Sleep" }, { 0, "ReadProcessMemory" }, { 1, "WSAGetLastError" } };
   void (*const HOOK[HOOKS])(void) = { inside_info, inside_session, inside_setup, inside_report, inside_over, inside_tell, inside_answer, (void (*)(void))inside_reader };
-  u32 from = (u32)inside_begin & ~1u;                  /* a function's address has the lowest bit set: Thumb */
-  u32 code = ((u32)inside_end & ~1u) - from, data = (sizeof(inside) + 15) & ~15u, front = (data + code + 4095) & ~4095u;
+  /* A new server no longer points at the old allocation. Validate the saved address
+   * against this library, code layout and both thunks before reusing it for either feature. */
+  u32 saved = noted(L"map-at", 0);
+  if (saved && !(saved & 4095) && saved + front > saved) {
+    u32 head[3], thunks[2][4];
+    lib_places places;
+    if (dipo_peek(saved, head, sizeof head) && head[0] == INSIDE_MAGIC && head[1] == front && head[2] == lib &&
+        dipo_peek(saved + __builtin_offsetof(inside, at), &places, sizeof places) && !memcmp(&places, &LIBRARY[which].at, sizeof places) &&
+        dipo_peek(saved + __builtin_offsetof(inside, thunk), thunks, sizeof thunks)) {
+      int i = 0;
+      while (i < 2 && thunks[i][0] == 0xE59FC000 && thunks[i][1] == 0xE59FF000 && thunks[i][2] == saved && thunks[i][3] == saved + data + ((u32)HOOK[i] - from)) i++;
+      if (i == 2) { into_at = saved; attach(); LOG("[inside] reusing memory in DiPO.exe at %x", saved); return 1; }
+    }
+  }
   u8 *mine = ihu_alloc(front), *back = ihu_alloc(front);
   inside *p = (inside *)(void *)mine;
   int is = INTO_CLOSED;
@@ -156,7 +177,7 @@ static int install(void)                               /* 1: it is there; 0: not
   LOG("[inside] going into DiPO.exe: %u bytes of code, all of it %u KB at %x; the library at %x", code, front >> 10, at, lib);
   if (!dipo_poke(at, mine, front) || !dipo_peek(at, back, front) || memcmp(mine, back, front)) { LOGE("[inside] it did not arrive whole"); goto end; }
   flush(dipo_process(), (void *)at, front);
-  into_at = at;
+  into_at = at; noted(L"map-at", at);
   is = 1;
 end:
   if (mine) ihu_free(mine);
