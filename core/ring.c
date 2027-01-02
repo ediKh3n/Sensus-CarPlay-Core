@@ -42,13 +42,18 @@ static const volatile u32 *guarded;                    /* once the guard runs: h
 enum { SELDOM_MS = 20, NEWS_MS = 100, LOCK_MS = 1000, AFTER_MS = 10, TIMED_OUT = 258, TIME = 16, GUARDS = 100 };      /* SELDOM: the guard has nothing to do; AFTER: less than one picture at 60 a second; TIME: 8 bytes of it, and its length before. GUARDS: its priority */
 static u32 slipped;                                    /* so often the unit's player was quicker */
 
+volatile u32 begins_with;
+int ring_small(void) { return stream_is.height > 0 && stream_is.width <= UNIT_W && stream_is.height <= UNIT_H; }
+
 static int first_is_large(void)                        /* at `got`: 8 bytes of time with their length, a picture's length, its first unit's length, that unit */
 {
   u8 b[64];
   h264_sps s;
   for (u32 i = 0; i < sizeof b; i++) b[i] = ring->data[(ring->got + TIME + i) % RING];
   u32 n = (u32)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3];
-  return h264_read_sps(&s, b + 4, n < 60 ? n : 60) && (s.width > UNIT_W || s.height > UNIT_H);
+  if (!h264_read_sps(&s, b + 4, n < 60 ? n : 60)) return 0;
+  __atomic_store_n(&begins_with, (u32)s.width << 16 | (u32)s.height, __ATOMIC_RELAXED);
+  return s.width > UNIT_W || s.height > UNIT_H;
 }
 
 static DWORD guard(void *unused)
@@ -76,18 +81,35 @@ static DWORD guard(void *unused)
   return 0;
 }
 
+/* The ring may be made after the first phone arrives. Never rewind one
+ * already opened by a request for pictures. unit_mapping briefly creates a
+ * mapping when none exists, so limit these background attempts. */
+static u32 tries, last;
+void ring_prepare(u32 now)
+{
+  enum { TRIES = 5, RETRY_MS = 1000 };                 /* only while the phone is there, as the ring can come after it */
+  if (ring || tries >= TRIES || (tries && now - last < RETRY_MS)) return;
+  tries++; last = now;
+  ring_open();
+}
+
 int ring_open(void)
 {
   enum { MAGIC = 0x11435612 };
   if (!ring) {
-    volatile ring_map *r = unit_shared(L"DIPOQUEUEMEM");
+    HANDLE mapping;
+    volatile ring_map *r = unit_mapping(L"DIPOQUEUEMEM", &mapping);
     if (!r) return 0;
-    if (r->magic != MAGIC) { LOGE("[ring] another form: %x", r->magic); return 0; }
-    ring_lock = CreateMutexW(0, 0, L"DIPOQUEUELOCK"); ring_event = CreateEventW(0, 0, 0, L"DIPOQUEUEEVENT");
+    if (r->magic != MAGIC) { LOGE("[ring] another form: %x", r->magic); UnmapViewOfFile((const void *)r); CloseHandle(mapping); return 0; }
+    if (!ring_lock) ring_lock = CreateMutexW(0, 0, L"DIPOQUEUELOCK");
+    if (!ring_event) ring_event = CreateEventW(0, 0, 0, L"DIPOQUEUEEVENT");
     if (!ring_news) ring_news = CreateEventW(0, 0, 0, 0);
-    if (!(picture = ihu_alloc(RING)) || !ring_lock || !ring_event || !ring_news) return 0;
+    if (!ring_lock || !ring_event || !ring_news || !(picture = ihu_alloc(RING))) { UnmapViewOfFile((const void *)r); CloseHandle(mapping); return 0; }
     ring = r;
-    if (thread_start("guard", guard, 0, 0, GUARDS)) guarded = &r->used;
+    if (thread_start("guard", guard, 0, 0, GUARDS)) {
+      guarded = &r->used;
+      ring_look();                                     /* the first picture can beat the next look, even while the app is hidden */
+    }
   }
   at = seen = ring->put; was_behind = 0;
   got_before = ring->got; got_moved = GetTickCount();
@@ -114,7 +136,9 @@ IN_RUN void show_picture(const picture_way *way, u32 n, u32 now)
     h264_sps s;
     char h[200];
     LOG("[ring] settings in %u bytes, units %x: %s", n, i.types, hex_text(h, sizeof h, i.sps, i.sps_bytes, 40));
-    if (!h264_read_sps(&s, i.sps, i.sps_bytes) || s.width > FULL_W || s.height > FULL_H) { LOGE("[ring] a picture of %dx%d cannot be shown", s.width, s.height); return; }
+    if (!h264_read_sps(&s, i.sps, i.sps_bytes)) { LOGE("[ring] bad stream settings"); return; }
+    if (way->middle) way->middle(s.width, s.height);                  /* 768 and 800 are wider than FULL_W */
+    if (s.width > FULL_W || s.height > FULL_H) { LOGE("[ring] a picture of %dx%d cannot be shown", s.width, s.height); return; }
     if (s.width != stream_is.width || s.height != stream_is.height || !carplay_w) {
       stream_is = s;
       LOG("[ring] the phone sends %dx%d, profile %d, level %d", s.width, s.height, s.profile, s.level);
@@ -187,7 +211,7 @@ void ring_read(const picture_way *way, u32 now)
 
 void ring_rest(u32 ms) { if (ring) WaitForSingleObject(ring_news, ms); else Sleep(ms); }
 void ring_look(void) { if (guarded && !dipo.stream && (player_gets == ALL || !*guarded)) player_gets = FIRST; }
-void ring_gone(void) { player_gets = ALL; }
+void ring_gone(void) { tries = 0; player_gets = ALL; __atomic_store_n(&begins_with, 0, __ATOMIC_RELAXED); }
 u32 ring_used(void) { return ring->used; }
 void ring_end(void)
 {

@@ -39,7 +39,8 @@ def body(r, n):
 
 
 def main():
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    options = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}
+    with tempfile.TemporaryDirectory(**options) as tmp:
         lib = os.path.join(tmp, "h264.dll" if os.name == "nt" else "h264.so")
         with open(os.path.join(tmp, "util.h"), "w") as f: f.write("#pragma once\n#include <string.h>\ntypedef unsigned char u8; typedef unsigned u32;\n")
         with open(os.path.join(ROOT, "core", "h264.h")) as f, open(os.path.join(tmp, "h264.h"), "w") as g: g.write(f.read())

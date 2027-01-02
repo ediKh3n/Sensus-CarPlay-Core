@@ -47,7 +47,7 @@ void turn_lend_alone(void);                            /* the same, before the i
 void turn_lent_look(void);                             /* LENT, after each look */
 int turn_loan_stays(void);                             /* LENT, and the iPhone is away: turn_lent_look() finds out when the loan is over. 0: it could not */
 int turn_was_alone(void);                              /* once: the iPhone was away during the loan, and it may be too soon to ask it now */
-void turn_loan_past(u32 now);                          /* the page has been told for long enough that it is over */
+void turn_message(u32 now, int wants);                 /* at each look, also with no stream: what covers the page */
 void turn_loan_forget(void);                           /* it is not to be told */
 void turn_lent_end(void);
 

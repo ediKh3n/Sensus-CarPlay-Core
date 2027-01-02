@@ -53,4 +53,4 @@ static int taken_32(u32 in)
 }
 
 const picture_way video_way = VIDEO_WAY;
-const car car_32 = { .name = "IHU 3.2", .run = carplay_run_32, .way = &video_way, .words = 1, .guides = 1, .unasked = 1, .player_stays = 1, .told = told_32, .told_forget = told_forget, .allow = allow_32, .taken = taken_32 };
+const car car_32 = { .name = "IHU 3.2", .run = carplay_run_32, .way = &video_way, .words = 1, .guides = 1, .unasked = 1, .player_stays = 1, .idle_loans = 1, .told = told_32, .told_forget = told_forget, .allow = allow_32, .taken = taken_32 };

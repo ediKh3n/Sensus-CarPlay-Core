@@ -75,6 +75,7 @@ An iPhone that is plugged in while the app is closed still gets the larger size.
 `PAGE_THEIRS` ends when the app is in full view, or is opened: in its tile the app's page waits for an iPhone and shows it. A tile that stays open behind the car's own page does not count. An iPhone keeps its size while it is
 connected, so it has to be unplugged once after each change.
 
+If DiPO.exe restarts after a stable minute at full size, the app restores that size and starts a new trial minute with the next phone. An early failure still needs a tap.
 How many pictures really come is up to the iPhone.
 
 ## 2. Getting the picture
@@ -101,7 +102,8 @@ note back, until the picture comes or a time is over. [core/adapter.c](../core/a
 may take it again (`RETURNS`, or `LET_GO` if it has given it away itself). Its picture is then shown without asking for it: `DiPO.exe` gets the menu's word, so that touches work, but not the order to ask.
 
 Nothing tells an adapter from an iPhone but what it does. One that takes the screen by itself is an adapter, one that has waited until it was asked is an iPhone, and one that was there before the app is not known. That is
-expected to come again within 1.2 seconds, an adapter within 5, and an iPhone not at all. If the menu opens the car's own CarPlay page while the note stands, `DiPO.exe` does not ask the phone, as that seems to have the
+given 2.5 seconds after it lets go of the screen (Mini Ultra took 1.261 and 1.294 seconds in runs 0029 and 0030), and 1.2 seconds after the car takes it.
+A known adapter has 5 seconds, and an iPhone is not expected to come back by itself. If the menu opens the car's own CarPlay page while the note stands, `DiPO.exe` does not ask the phone, as that seems to have the
 screen. `turn_not_ahead()` sees that, and says the menu's word once more. When the app itself ends, nobody is there to note anything, so an adapter keeps the screen: `turn_leave()`. Not with the
 larger picture: the car's player fails with that ([why](#3-the-ring)), so the screen is given back, and the car's own page may come up.
 
@@ -111,6 +113,8 @@ own page comes up once, and with a cable only nothing is ever noted ahead.
 An IHU 3.0 has its own way with an adapter: `phone_took_it()` in [core/car30.c](../core/car30.c).
 
 When the menu says something else (camera, call, message), the screen is the car's. The core waits, and asks again afterwards.
+A message can displace full view even without a stream. The page sees a loan until one second after dismissal. On a 3.2 it also sees the camera, a call or a dark screen while idle, with the usual three seconds after it ends.
+This does not increase idle polling. For a small picture the app allows one second for a tap that opens the car's own page as it closes this one, if the player can continue and no adapter was recognized.
 
 When the app's page is closed, the core gives the screen back to the car. On an IHU 3.2 one case is left out, `turn_pass_on()`: the menu's last word was "CarPlay" already when the iPhone was asked, and its
 picture has the unit's own size. Then the car's own CarPlay page may be what comes next. `DiPO.exe` passes over the menu's "CarPlay" for it, as it has noted that word already, so without the iPhone's screen that page
@@ -148,12 +152,13 @@ the note is right already.
 A record is its length, its data, and zeros up to a multiple of 4. Each picture is two records: 8 bytes of time, then H.264 in which each
 unit has its length in front.
 
-The core reads along without taking anything out. But the decoder of the car's player fails with a picture larger than 748 × 480. So `guard()`,
+The core retries a missing ring up to five times, a second apart, without rewinding an open one. It reads along without taking anything out. But the decoder of the car's player fails with a picture larger than 748 × 480. So `guard()`,
 a thread that is more urgent than the player, takes large pictures out before the player sees them. The player then goes on waiting for its
 first picture. Pictures in the car's own size are left to it.
 
 So nothing holds up the writer, and the core has to read as fast as it writes. An adapter for CarPlay without a cable sends all at once that its iPhone has drawn before it had the screen: 48 pictures within 0.11 seconds
 in a car. The decoder needed up to a tenth of a second to come to the first one, so 128 pictures can wait for it.
+A restart keeps the slot the decoder is still reading. Once the queue drains, buffers beyond the first 24 are freed. The separate map queue keeps its 32 slots. Both queues feed the existing decoded picture stores.
 
 ## 4. Decoding and drawing
 
@@ -275,13 +280,28 @@ the next turn, the map alone or the next turn alone, where the turn stands (`man
 `zoomDirection` 0 (closer) or 1. It knows steps only, and the iPhone does not say where it stands, so `inside.c` counts them from the stream's beginning, the first one after six
 seconds. The words and those times are from klusekP's [SensusCarPlay-Source](https://github.com/klusekP/SensusCarPlay-Source), a receiver of its own, whose authors saw all three views in a car, and
 which names LIVI, mib2q-carplay-rgi, mhi2_altscreen_carplay and mh2p-cluster as its sources. The code here is our own and goes through the car's receiver. This has run in
-an XC40 with an IHU 3.2. That project can also ask for a larger picture and make it smaller; that costs the processor time for every picture and is not done here. Instead the iPhone can be told that
-the display is larger than it is, in millimetres, for the same 640 × 384 dots (`LOOK_SIZE`): it should then draw the turn, its borders and all writing smaller, from its next connection
-on. That has not been seen in a car yet.
+an XC40 with an IHU 3.2.
+
+**Scale and border.** On IHU 3.2, 1x requests 640 × 384 at the chosen rate. The three higher scales request 704 × 416, 768 × 464
+or 800 × 480 at up to 30 fps. The display thread reduces those pictures to 640 × 384 with bilinear interpolation before colour conversion.
+IHU 3.0 always asks for 640 × 384 at 15 fps. A thinner border tells the phone that the display is physically larger, so it draws smaller text too.
+Scale and border update the next `/info` reply immediately. Reconnect the iPhone to use them without restarting the unit.
+The sixth byte of `data\map-look` selects the scale. Older four- and five-byte files default to 1x.
+
+**Speed limit and lane guidance.** Bytes seven and eight of `data\map-look` store these choices. Auto (0) leaves the corresponding
+parameter out of the URL and is the default for older files. On (1) and Off (2) set `showSpeedLimit` or `showLaneGuidance` to `yes` or `no`.
+The app sends the new URL with `showUI` while the map is live and includes it in the next `initialURL`. The navigation app decides what it draws.
+
+**Adapters that mix up the screens.** The main stream is checked against the dimensions actually advertised to this session, even when a new scale
+is pending. When the main stream carries the map's size, the next connection with that adapter's fingerprint gets just one screen.
+A reply sent before identification can skip this connection without disabling the map for everyone. Turning the map off and back on clears
+the saved exclusions. On exit the app revokes the second screen for new connections. After a forced exit the offer expires after 15 seconds
+without a sign of life and the next start attempts to restore the display layer.
 
 **The middle screen comes first.** It is still asked for at 60 a second (Lysview goes down to 30), and the map's threads are less urgent than all of
 its own. When ten of its pictures wait for the decoder for a tenth of a second, or two times five seconds in a row are bad (`dim_watch`), the map is not
-drawn any more. If that does not help, it is not decoded either, until the iPhone's next connection.
+drawn any more. The camera grace period is described below.
+After ten smooth seconds without a loan or a popup the map may be drawn again, at most three times per phone session. If hiding it does not help, it is not decoded either, until the iPhone's next connection.
 
 The log says every five seconds how many pictures of the map came and were drawn, and what that took (`[map] a second: ...`). When its connection ends, it says
 how and when (`[map] its connection ended at ...`): the iPhone has closed it, the network has an error (10054: it was broken off; 10053: given up; 10050 to 10052:

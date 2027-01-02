@@ -39,6 +39,9 @@ typedef u32 (*f1)(u32); typedef u32 (*f2)(u32, u32); typedef u32 (*f3)(u32, u32,
 typedef u64 (*g3)(u32, u32, u32); typedef u32 (*f5)(u32, u32, u32, u32, u32); typedef u32 (*f6)(u32, u32, u32, u32, u32, u32); typedef u32 (*f7)(u32, u32, u32, u32, u32, u32, u32);
 
 enum { NO_SOCKET = -1, MAP_STREAM = 111, OP_PICTURE = 0, OP_SETTINGS = 1, UTF8 = 0x08000100 };
+enum { SAME_MS = 5000 };                               /* a /info this long after a connection's first question is of the next one */
+enum { BY_SETUP = 1, BY_INFO = 2 };
+enum { GONE_MS = 15000 };                              /* Lysview is heard of once a second, but calls that DiPO.exe does not answer can hold it up for 13 */
 #define FIONBIO 0x8004667Eu
 
 /* Where the library calls: r0 to r11 and lr are kept, the C function gets them and says where to go on. 0: back, with r0 as it has set it. */
@@ -80,9 +83,9 @@ HERE static u32 area(inside *p, u32 x, u32 y, u32 w, u32 h)
 }
 /* The iPhone puts the turn card and the middle of the map into the safe area; the map itself fills the whole picture. One that is as wide as the
  * picture has room for a column at the side, and the map's middle moves away from it. */
-HERE static int areas(inside *p, u32 screen)
+HERE static int areas(inside *p, u32 screen, const struct map_offer *m)
 {
-  u32 whole = area(p, 0, 0, p->width, p->height), safe = area(p, p->safe[0], p->safe[1], p->safe[2], p->safe[3]);
+  u32 whole = area(p, 0, 0, m->width, m->height), safe = area(p, m->safe[0], m->safe[1], m->safe[2], m->safe[3]);
   u32 list = FN(f3, LIB(p->at.list_new))(0, 0, LIB(p->at.list_values)), key = text(p, p->areas), key_safe = text(p, p->key_safe);
   int ok = whole && safe && list && key && key_safe;
   if (ok) {                                            /* all or nothing: with half of it an iPhone does not stay */
@@ -202,28 +205,87 @@ HERE u32 inside_on_report(inside *p, u32 *r)
   return LIB(p->at.event);
 }
 
+/* This code stays in DiPO.exe when Lysview has gone, and CarPlay is then for the car's own page. An iPhone that is told of a second screen does not mind, but an
+ * adapter for CarPlay without a cable took it for the first: that page got a picture of 640x384. So a phone is told only while there is somebody to take the
+ * map. Lysview says when it goes. If it was ended by force it could not, and is just not heard of any more. */
+HERE static int heard(inside *p)
+{
+  u32 last = p->on;
+  return last && FN(u32 (*)(void), p->does[DO_TICKS])() - last + 1u <= GONE_MS;      /* (int): it may be one ahead of the clock */
+}
+
+/* What one that connects says of itself in its first SETUP: which of our words are there, and the numbers that a few of them begin with, as those of its system and
+ * its AirPlay. That is the same each time, and differs between an iPhone and an adapter in its place. Also whether its address on the wire was made from the
+ * network card's number, as Linux does it and iOS does not. Not its name, nor anything else of its owner's */
+HERE static u32 who_is(inside *p, u32 session, u32 request)
+{
+  const u8 *address = (const u8 *)(session + p->at.s_family + 8);      /* a sockaddr_in6, beginning with the network's kind */
+  u32 sum = 0x811C9DC5u, has = 0;
+  for (int i = 0; i < INSIDE_WORDS; i++) {
+    u32 key = text(p, p->words[i]), n = 0;
+    int e = 0;
+    if (key && FN(f2, LIB(p->at.dict_get))(request, key)) {
+      has |= 1u << i;
+      if (i < INSIDE_NUMBERS) n = (u32)FN(g3, LIB(p->at.dict_number))(request, key, (u32)&e);
+    }
+    drop(p, key);
+    if (i < INSIDE_NUMBERS) { p->number[i] = e ? 0 : n; sum = (sum ^ p->number[i]) * 0x01000193u; }
+  }
+  p->has = has; p->from_mac = address[11] == 0xFF && address[12] == 0xFE;
+  return (((sum ^ has) * 0x01000193u ^ p->from_mac) * 0x01000193u) | 1;
+}
+
+/* What /info says of the second screen has to fit what the answer to the first SETUP says of it. An iPhone that was told of the screen, but not that it may use it, asked
+ * for no map and ended the session (in a car). Either can be asked for first: in the logs of a car it is SETUP, and /info follows within a tenth of a second.
+ * So the first question of a connection decides for both. request: the first SETUP's; 0: it is /info that asks */
+HERE static int offers(inside *p, u32 session, u32 request)
+{
+  u32 now = FN(u32 (*)(void), p->does[DO_TICKS])(), by = request ? BY_SETUP : BY_INFO;
+  if (request) p->who = who_is(p, session, request);
+  if (p->decided && (request || (!(p->by & BY_INFO) && (int)(now - p->decided) < SAME_MS))) {      /* (int): as in heard() */
+    p->by |= by;
+    return (int)p->offered;
+  }
+  /* A fresh /info can precede sessionCreated even on the same server.
+   * Only SETUP for this connection can identify it. */
+  if (!request) p->who = 0;
+  p->decided = now | 1; p->by = by; p->offered = (u32)heard(p); p->left_out = 0;
+  if (p->offered && !p->who) p->offered = OFFER_BLIND;      /* keep this through SETUP, which fills in who */
+  for (int i = 0; p->who && i < INSIDE_KNOWN; i++) if (p->not_for[i] == p->who) p->left_out = 1;
+  if (p->left_out) p->offered = 0;
+  return (int)p->offered;
+}
+
 /* copyProperty(server, name, qualifier, error, ours): asked for "vehicleInformation" (on an IHU 3.0 "nightMode"), one of the last things for /info. The answer so
  * far is in the caller's caller's r5, which the function between has kept at its stack's start. */
 HERE u32 inside_on_info(inside *p, u32 *r)
 {
   u32 go_on = LIB(p->at.copy), *kept = r + 13 + p->at.stack;
   two_fingers(p, r);
-  if (!p->on || r[1] != LIB(p->at.asked) || kept[p->at.from] != LIB(p->at.asks)) return go_on;
+  if (!p->room || r[1] != LIB(p->at.asked) || kept[p->at.from] != LIB(p->at.asks)) return go_on;
   if (p->at.async && (!p->client_session || kept[4] != p->client_session)) return go_on;      /* the stream could not be answered, nor its end be seen */
+  if (!offers(p, 0, 0)) return go_on;
   u32 answer = kept[1], screens = a_list(p, answer, p->at.k_displays), d = screens ? dictionary(p) : 0;
   if (!d) { p->error = 1; return go_on; }
+  /* Keep one geometry throughout the library calls, even if the page
+   * changes the next offer while this reply is being assembled. */
+  const struct map_offer m = { p->width, p->height, p->wide_mm, p->high_mm, p->fps,
+                               { p->safe[0], p->safe[1], p->safe[2], p->safe[3] } };
   number(p, d, p->at.k_type, MAP_STREAM);              /* an iPhone does without. An adapter for CarPlay without a cable may tell the screens apart by it: head units of VW say it too */
-  number(p, d, p->at.k_features, 0); number(p, d, p->at.k_fps, p->fps);
-  number(p, d, p->at.k_width, p->width); number(p, d, p->at.k_height, p->height); number(p, d, p->at.k_wide, p->wide_mm); number(p, d, p->at.k_high, p->high_mm);
+  number(p, d, p->at.k_features, 0); number(p, d, p->at.k_fps, m.fps);
+  number(p, d, p->at.k_width, m.width); number(p, d, p->at.k_height, m.height); number(p, d, p->at.k_wide, m.wide_mm); number(p, d, p->at.k_high, m.high_mm);
   word(p, d, LIB(p->at.k_uuid), p->id);
   u32 key = text(p, p->key_url);
   if (key) word(p, d, key, p->url);
   drop(p, key);
   key = text(p, p->extended);
-  if (key && areas(p, d)) { FN(f2, LIB(p->at.list_add))(screens, d); features(p, answer, key); } else p->error = 1;      /* an iPhone wants both or neither */
+  if (key && areas(p, d, &m)) {
+    FN(f2, LIB(p->at.list_add))(screens, d); features(p, answer, key);
+    p->sent_w = m.width; p->sent_h = m.height; p->sent_mm = m.wide_mm; p->sent_fps = m.fps;
+    p->infos++;
+  } else p->error = 1;      /* an iPhone wants both or neither */
   drop(p, key);
   drop(p, d);
-  p->infos++;
   return go_on;
 }
 
@@ -238,6 +300,8 @@ HERE u32 inside_on_session(inside *p, u32 *r)           /* sessionCreated(server
     MEM(r[1] + p->at.s_setup) = (u32)p->thunk[HOOK_SETUP];
   }
   p->sessions++;
+  if (p->by != BY_INFO || (int)(FN(u32 (*)(void), p->does[DO_TICKS])() - p->decided) >= SAME_MS) p->decided = p->by = p->offered = 0;      /* a new connection, unless its /info has just come before it */
+  p->port = 0;                                         /* a stream that is still waited for is of a phone before this one: a pulled cable does not end it */
   return 0;
 }
 
@@ -435,7 +499,7 @@ HERE u32 inside_on_setup(inside *p, u32 *r)
   if (r[12] != LIB(p->at.setup_from) || kept[p->at.setup_back] != LIB(p->at.setup_caller)) { p->error = 9; return go_on; }
   u32 request = r[p->at.request], answer = above[0x10 / 4], streams = a_list(p, request, p->at.k_streams);
   p->setups++;
-  if (!p->on || !answer) return go_on;
+  if (!answer || !request || !(streams ? p->offered : (u32)offers(p, r[0], request))) return go_on;      /* one that was told is answered, whether Lysview is still there or not */
   if (!streams) {
     u32 key = text(p, p->key_features);
     features(p, answer, key);

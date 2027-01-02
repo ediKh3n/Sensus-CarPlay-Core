@@ -163,10 +163,10 @@ STEP void speed(const picture_way *way, u32 now)
 
 /* ---- the steps of a round, in their order ---- */
 
+enum { LOOK_MS = 40, LOOK_IDLE_MS = 250 };           /* each look reads another program's memory. 40: two and a half pictures at 60 a second; 250: nobody waits for anything then */
 /* What DiPO.exe has noted, when there may be something new. 0: DiPO.exe has ended */
-STEP int look_there(const picture_way *way, const rejoin_way *again, u32 now, int wakes, int *once_more)
+STEP int look_there(const picture_way *way, const rejoin_way *again, u32 start, u32 now, int wakes, int *once_more)
 {
-  enum { LOOK_MS = 40, LOOK_IDLE_MS = 250 };           /* each look reads another program's memory. 40: two and a half pictures at 60 a second; 250: nobody waits for anything then */
   int news = turn_phase >= OURS && turn_news(now);
   if (again && turn_phase == OURS && shot.state != SEEN && dipo.owner == OWNER_PHONE && dipo_word(dipo.screen + SCREEN_OWNER) == OWNER_CAR) news = 1;      /* asked, and it says no: what follows on that is soon */
   if (!news && now - looked < (turn_phase || wakes ? (u32)LOOK_MS : (u32)LOOK_IDLE_MS)) return 1;
@@ -174,10 +174,14 @@ STEP int look_there(const picture_way *way, const rejoin_way *again, u32 now, in
   if (way->round) way->round(1);
   if (carplay_look()) {
     if (again) *once_more = again->due() == DUE_NOW;   /* the connected iPhone has the small size, and can connect once more */
+    turn_message(now, wants);
+    if (carplay_link == LINK_PHONE) ring_prepare(now);
     adapter_beat(now, 1, carplay_where && wants);
     return 1;
   }
   LOGE("[car] DiPO.exe has ended");
+  page_gone(now - start);
+  if (turn_phase < WAITING) turn_loan_forget();
   map_gone(); pinch_gone(); into_gone(); menu_gone(); touch_gone(); ring_gone(); adapter_gone(0);
   carplay_link = LINK_NONE; carplay_size = 0;          /* its handle stays open: the other thread may be using it */
   if (turn_phase >= WAITING) { turn_to(WAITING, "there is nobody to give it back to"); end_live(LIVE_NO, "DiPO.exe has ended"); }
@@ -231,8 +235,19 @@ STEP int begin(const picture_way *way, const rejoin_way *again, u32 now, int go)
  * Full view is left while the screen is lent, by the key for the home screen for one. The menu says "CarPlay" at the end all the same, and that still
  * has to be passed over. So only the picture ends here, and the rest when the loan is over and the page has had time to see that. In a tile (a 3.2) the
  * picture goes on anyway. waits: that is so now */
-STEP int goes_on(const picture_way *way, int go, int once_more, int *waits)
+STEP int goes_on(const picture_way *way, u32 now, int go, int once_more, int *waits)
 {
+  /* One tap can close the page and open the car's own CarPlay. Give its word
+   * priority over turn_car_takes(), which briefly notes that same word.
+   * Only for a stream that the car's player can keep. Adapters have their own handoff. */
+  enum { WORD_MS = 1000 };
+  static u32 leaving;
+  if (!go && !carplay_where && turn_phase == OURS && carplay_link == LINK_PHONE &&
+      dipo_at->kind->player_stays && !adapter_known() && dipo.status == turn_said && turn_said != SAID_CARPLAY && ring_small()) {
+    if (!leaving) leaving = now | 1;
+    if ((int)(now - leaving) < WORD_MS) return AGAIN;
+  }
+  leaving = 0;
   *waits = way->full_only && !go && carplay_lent && carplay_link == LINK_PHONE;
   if (*waits && carplay_live > 0) { LOG("[car] not in full view any more: the end of the loan is waited for"); carplay_live = LIVE_NO; }
   int away = turn_phase == LENT && carplay_link != LINK_PHONE && (go || way->full_only) && turn_loan_stays();
@@ -264,7 +279,6 @@ STEP int follow_menu(const picture_way *way, u32 now, int go, int waits)
       return AGAIN;
     }
   }
-  turn_loan_past(now);
   if (!waits || turn_phase != WAITING) return ON;
   if (turn_is_lent()) turn_lend();                     /* the phone is not asked before the page is in full view again */
   shot.changed = now;
@@ -369,7 +383,7 @@ STEP void watch(const picture_way *way, const rejoin_way *again, u32 now, int co
   if (carplay_w && looked == now) touches_here();
   if (now - reported > (now - shot.since < LONG_MS ? (u32)TOLD_MS : (u32)TOLD_LATER_MS)) {
     reported = now;
-    LOGD("[ring] %u pictures, %u kB, the largest %u; decoded %u, drawn %u; used %u, %u kept from the unit's player; %u MB free", ring_count.pictures, ring_count.bytes >> 10, ring_count.most, video_pictures, way->shown(), ring_used(), ring_count.hidden, unit_free_memory());
+    LOGD("[ring] %u in %ukB max %uB, %u decoded %u drawn, used %u held %u, free %uMB", ring_count.pictures, ring_count.bytes >> 10, ring_count.most, video_pictures, way->shown(), ring_used(), ring_count.hidden, unit_free_memory());
   }
   if (video_failed) { give_up(LIVE_NO_DECODER, "there is no decoder"); return; }
   if (again && looked == now && shot.state != SEEN && answered(way, again, now) == AGAIN) return;
@@ -392,7 +406,6 @@ STEP int run(const picture_way *way, const rejoin_way *again, u32 start)
 {
   enum { PROGRAMS_MS = 2000, NOT_SETTLED = -1, IDLE_MS = 20 };
   const int SOON_MS = way->round_ms;
-  static int opened;
   u32 listed = 0;
   int settled = NOT_SETTLED, rest = SOON_MS;
   looked = start; shot.state = QUIET;
@@ -407,15 +420,21 @@ STEP int run(const picture_way *way, const rejoin_way *again, u32 start)
     if (carplay_ending) return 1;
     if (now - listed > PROGRAMS_MS) { listed = now; dipo_programs(); }
     int go = carplay_where && wanted && (carplay_where == PLACE_FULL || !way->full_only), once_more = 0, waits;
+    /* Between idle looks only a new request or the first picture can change what is to be done. */
+    if (!way->round && rest == IDLE_MS && settled == go && !adapter_wakes && now - looked < LOOK_IDLE_MS &&
+        !__atomic_load_n(&begins_with, __ATOMIC_RELAXED) && !pinch_wakes && map_idle()) continue;
     if (way->traced) trace_watch(now, 0);
     if (turn_phase && way->round) way->round(0);
     if (turn_phase && way->under) place_under();
     int wakes = adapter_wakes;
-    if (!look_there(way, again, now, wakes, &once_more)) return 0;
-    map_beat(now, (int)dipo.session);
+    if (!look_there(way, again, start, now, wakes, &once_more)) return 0;
+    if (!map_idle()) map_beat(now, (int)dipo.session);
+    if (way->middle && __atomic_load_n(&begins_with, __ATOMIC_RELAXED)) {
+      u32 size = __atomic_exchange_n(&begins_with, 0, __ATOMIC_RELAXED);
+      way->middle((int)(size >> 16), (int)(size & 0xFFFF));
+    }
     if (pinch_wakes) pinch_beat(now, (int)dipo.session);
     if (wakes > 1 && looked != now) adapter_beat(now, 0, carplay_where && wants);      /* else it was done with the look */
-    if (!opened && carplay_link == LINK_PHONE) { opened = 1; ring_open(); }
     int same = settled == go && looked != now && !once_more;
     rest = !turn_phase && same && map_idle() && wakes < 2 ? IDLE_MS : SOON_MS;
     if (!turn_phase && same) continue;
@@ -425,7 +444,7 @@ STEP int run(const picture_way *way, const rejoin_way *again, u32 start)
         if (looked == now && go && carplay_link == LINK_PHONE && turn_is_lent() && dipo.status <= SAID_CALL) { turn_lend_alone(); carplay_live = LIVE_ASKED; }      /* the camera was there before the iPhone */
         else if (begin(way, again, now, go) == AGAIN) { if (!turn_phase && looked) settled = go; continue; }
       }
-      if (goes_on(way, go, once_more, &waits) == AGAIN) continue;
+      if (goes_on(way, now, go, once_more, &waits) == AGAIN) continue;
       if (follow_menu(way, now, go, waits) == AGAIN) continue;
       settled = go;
     }
@@ -493,11 +512,12 @@ static DWORD worker(void *unused)
     if (its_way()->round) its_way()->round(1);         /* DiPO.exe has ended, and the display may not be as it was yet */
     if (find(now) && (ready = dipo_at->kind->run(now))) break;
   }
+  map_leave();
   if (ready && carplay_look()) adapter_gone(1);
   /* the unit's own CarPlay page comes next, perhaps: it needs the unit's size */
   if (ready) put_back();
   if (its_way()->traced) trace_watch(GetTickCount(), 1);
-  map_trying(0); map_asking(0);                        /* an orderly end: the unit did not go down */
+  map_end();                                           /* an orderly end: the unit did not go down */
   if (turn_phase >= WAITING) end_live(LIVE_NO, "the app ends");
   if (ready) pinch_end();
   carplay_ending = 2;                                  /* not before: carplay_end() then waits for the decoder, which end_live() stops */

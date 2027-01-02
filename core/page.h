@@ -11,4 +11,5 @@
 #include "internal.h"
 
 void page_remembered(void);                            /* the app starts, and may have wished for the large size: not in PAGE_THEIRS */
+void page_gone(u32 elapsed);                           /* discard a pending size change when DiPO.exe ends */
 void page_look(int place);                             /* at each look, before size_keep(), which does what is wished for here. place: PLACE_... of this app */

@@ -28,14 +28,59 @@ void (*volatile video_came)(void);
 volatile int video_failed;
 
 /* ---- the queue from carplay.c ---- */
-#ifndef SECOND
-enum { SLOTS = VIDEO_SLOTS };
+
+#ifdef SECOND
+enum { SLOTS = MAP_SLOTS, WARM = MAP_SLOTS };
 #else
-enum { SLOTS = MAP_SLOTS };
+enum { SLOTS = VIDEO_SLOTS, WARM = 24 };                         /* wireless adapters can send 61 frames during decoder startup */
 #endif
 static struct { u8 *p; u32 n, cap, ts, types; } slot[SLOTS];
-static u32 slot_in, slot_out, slots_full;
-static int in_use = -1;                                /* the decoder is reading this one, also if a video_start has emptied the queue meanwhile */
+static u32 slot_in, slot_out, slots_full, allocated;
+static int writing;                                    /* the producer is filling slot_in outside lk: defer trimming until it publishes */
+static int in_use;                                     /* the decoder owns slot_out until it finishes reading outside lk */
+/* The display checks the backlog without lk. Publish one count, since the
+ * indices can both change at a restart. The count grants no access to slots. */
+static u32 queued;
+static void count_queue(void) { __atomic_store_n(&queued, slot_in - slot_out, __ATOMIC_RELAXED); }
+
+/* Called last with lk held: detach only the extra buffers, then free them
+ * outside the lock so a burst cannot hold up drawing. The map keeps all its slots. */
+static void trim_queue(void)
+{
+  if (writing || allocated <= WARM) return;
+  u8 *drop[SLOTS];
+  u32 n = 0;
+  while (allocated > WARM) {
+    u32 i = --allocated;
+    if (slot[i].p) drop[n++] = slot[i].p;
+    slot[i].p = 0; slot[i].cap = slot[i].n = 0;
+  }
+  lock_out(&lk);
+  while (n) ihu_free(drop[--n]);
+  lock_in(&lk);
+}
+static void discard_queue(void)
+{
+  /* A restart may arrive while give() reads the head. Keep it counted so
+   * even a full burst cannot wrap around and overwrite or free its buffer. */
+  slot_in = slot_out + (u32)in_use;
+  count_queue();
+  if (!in_use) trim_queue();
+}
+static int begin_slot(u32 *i)
+{
+  if (slot_in == slot_out) return 0;
+  *i = slot_out % SLOTS;
+  in_use = 1;
+  return 1;
+}
+static void finish_slot(void)
+{
+  in_use = 0;
+  slot_out++;
+  count_queue();
+  if (slot_out == slot_in) trim_queue();
+}
 
 /* ---- the pictures: pictures.c. With the lock ---- */
 enum { MOST = MOST_LENT };
@@ -47,8 +92,9 @@ void video_push(const u8 *p, u32 n, u32 ts, u32 types)
 {
   lock_in(&lk);
   int full = slot_in - slot_out >= SLOTS || !wanted;
-  if (slot_in == slot_out && in_use < 0) slot_in = slot_out = 0;      /* nothing waits: the same few are used again. In turn, each of them would keep the largest picture it ever had. Found by dkholode (Mjolnir 0.1.32) */
+  if (slot_in == slot_out) slot_in = slot_out = 0;      /* nothing waits: the same few are used again. In turn, each of them would keep the largest picture it ever had. Found by dkholode (Mjolnir 0.1.32) */
   u32 i = slot_in % SLOTS;
+  writing = !full;
   lock_out(&lk);
   if (full) {
     if (slots_full++ < 5) LOGE("[video] a picture is lost: %s", wanted ? "the decoder does not keep up" : "nothing is started");
@@ -60,15 +106,23 @@ void video_push(const u8 *p, u32 n, u32 ts, u32 types)
     slot[i].p = ihu_alloc(cap);
     slot[i].cap = slot[i].p ? cap : 0;
   }
-  if (slot[i].cap < n) { LOGE("[video] no memory for a picture of %u bytes", n); return; }
+  if (slot[i].cap < n) {
+    lock_in(&lk); writing = 0; if (slot_in == slot_out) trim_queue(); lock_out(&lk);
+    LOGE("[video] no memory for a picture of %u bytes", n); return;
+  }
   copy_fast(slot[i].p, p, n);
   slot[i].n = n; slot[i].ts = ts; slot[i].types = types;
-  lock_in(&lk); slot_in++; lock_out(&lk);
+  lock_in(&lk);
+  writing = 0;
+  if (SLOTS > WARM && allocated <= i) allocated = i + 1;
+  slot_in++; count_queue();
+  lock_out(&lk);
   SetEvent(work);
 }
 
-int video_room(void) { return SLOTS - (int)(slot_in - slot_out); }
-int video_waits(void) { return (int)(slot_in - slot_out); }
+int video_room(void) { return SLOTS - (int)__atomic_load_n(&queued, __ATOMIC_RELAXED); }
+
+int video_waits(void) { return (int)__atomic_load_n(&queued, __ATOMIC_RELAXED); }
 
 /* ---- the decoder ---- */
 static struct {
@@ -366,17 +420,19 @@ static DWORD decoder(void *unused)
 #endif
       config_n = config_all = 0; open = 0; bad = 0;
       lock_in(&lk);
-      if (!wanted) { pictures_forget(&pics); slot_out = slot_in; }
+      if (!wanted) { pictures_forget(&pics); discard_queue(); }
       lock_out(&lk);
       shut_for = seen; SetEvent(shut_event);
     }
     while (wanted && seen == asked) {
       u32 i, have;
-      lock_in(&lk); have = slot_in - slot_out; i = slot_out % SLOTS; if (have) in_use = (int)i; lock_out(&lk);
+      lock_in(&lk);
+      have = wanted && seen == asked && begin_slot(&i);
+      if (have && !open) now = want;
+      lock_out(&lk);
       if (!have) break;
       /* the slot is ours until slot_out moves on */
       if (!open) {
-        lock_in(&lk); now = want; lock_out(&lk);
 #ifdef SECOND
         if (!dim_chip && soft_begin()) { fed = fed_bytes = 0; open = 1; } else open = open_decoder(now.w, now.h) ? 1 : -1;
 #else
@@ -397,7 +453,7 @@ static DWORD decoder(void *unused)
           shut(); open = 0; bad = 0; config_n = config_all;
         }
       }
-      lock_in(&lk); in_use = -1; if (seen == asked) slot_out++; lock_out(&lk);
+      lock_in(&lk); finish_slot(); lock_out(&lk);
     }
   }
   return 0;
@@ -623,7 +679,7 @@ void video_start(int w, int h, int x, int y, int cw, int ch)
   threads();
   lock_in(&lk);
   want.w = w; want.h = h; want.x = x; want.y = y; want.cw = cw; want.ch = ch;
-  slot_out = slot_in; slots_full = 0; video_failed = 0; wanted = 1; asked++;
+  slots_full = 0; video_failed = 0; wanted = 1; asked++; discard_queue();
   lock_out(&lk);
   SetEvent(work);
 }

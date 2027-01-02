@@ -1,5 +1,8 @@
 /* tests/host30/ihu/ihu.h - stands in for the unit's header when core/graph30.c is built for the PC (tests/graph30_test.c) */
 #pragma once
+#ifdef __APPLE__
+#include "../../../core/util.h"                       /* declare memcpy and friends before the SDK defines its macros */
+#endif
 #include <windows.h>
 #include <stdint.h>
 #include <string.h>

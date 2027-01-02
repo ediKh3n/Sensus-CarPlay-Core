@@ -11,7 +11,7 @@ import traceback
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, QUrl, qInstallMessageHandler  # noqa: E402
-from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtGui import QFont, QGuiApplication  # noqa: E402
 from PySide6.QtQuick import QQuickItem, QQuickView  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
@@ -34,6 +34,7 @@ def check(what, ok, seen=""):
 
 
 app = QGuiApplication(sys.argv[:1])
+if sys.platform == "darwin": app.setFont(QFont("Helvetica"))    # macOS has no Sans Serif alias
 qInstallMessageHandler(lambda kind, where, text: warnings.append(text))
 view = QQuickView()
 view.setResizeMode(QQuickView.SizeRootObjectToView)

@@ -66,6 +66,7 @@ extern int dipo_map;                                   /* 1: this DiPO.exe is on
 int carplay_waits(void);                               /* how many pictures of the middle screen wait for their decoder */
 int has_mark(const wchar_t *name);                     /* a file of that name in data */
 void keep_mark(const wchar_t *name, int on);
+u32 noted(const wchar_t *name, u32 v);                 /* a number in data. v: it is written; 0: gives what is there, or 0 */
 void map_mark(int rate);                               /* remembers it for the next start; 0: off */
 void map_asking(int on);                               /* the same while an iPhone is asked for a whole picture of the map */
 void carplay_rate(void);                               /* way->fps() gives another number now: for the iPhone's next connection */
@@ -90,11 +91,16 @@ void pinch_gone(void), pinch_remembered(void);
 /* ---- map.c ---- */
 void map_beat(u32 now, int session);                   /* on carplay.c's thread */
 void map_gone(void);
+void map_leave(void);
+void map_end(void);
+void map_iphone(void);
+void map_middle(int w, int h);
 int map_idle(void);                                    /* 1: map_beat() has nothing to do before the page asks for the map */
 void map_was_on(int rate);
 void looks_remembered(void);                           /* map_look.c: what was chosen for the map */
 void look_address(char *to, u32 room);                 /* the address that asks the iPhone for it */
-void look_size(u32 *mm, u32 *safe);                    /* how wide and how high the iPhone is told that the map is, in millimetres, and where in it the turn may be: x, y, width, height */
+typedef struct map_offer map_offer;
+void look_size(map_offer *offer);
 void map_look_new(int all);                            /* it has changed; all 0: nothing that the address says */
 int map_gap(void);                                     /* ms from one picture on the driver display to the next, at least */
 void dim_watch(u32 came, u32 decoded, u32 drawn);      /* how the middle screen does, each a second */
@@ -118,6 +124,7 @@ void display_crashed(void);                            /* the car's own picture 
 void display_show(int what);
 
 /* ---- display32.c ---- */
+int display32_left(void);                              /* gives back what an app that was ended by force has left */
 void display32_crashed(void);
 int display32_run(const volatile int *wanted, int what);      /* picture_way.map_show of an IHU 3.2 */
 
@@ -126,6 +133,7 @@ int display30_run(const volatile int *wanted, int what);      /* picture_way.map
 void display30_crashed(void);
 
 /* ---- convert.c ---- */
+void row_smaller(u8 *to, const u8 *src, int w, int h, int dw, int dh, int k, int step);
 void row_colours(u32 *to, const u8 *y, const u8 *uv, int n);
 void row_mixed(u8 *to, const u8 *u, const u8 *v, int n);
 
@@ -154,6 +162,9 @@ typedef struct {
   int lengths;                                         /* 1: push gets the units with their lengths in front, as the iPhone sends them: H264_LENGTHS */
   int timed;                                           /* 1: push wants to know when each picture is to be seen: picture_left */
   int round_ms;                                        /* so long carplay.c waits between two rounds while there is something to show */
+  void (*middle)(int w, int h);                        /* check whether an adapter sent the map to the middle screen */
+  int map_scales;                                      /* can reduce a larger map to the display window */
+  int (*map_restore)(void);                            /* reclaim a layer left by a forced exit, if supported */
   u32 map_fps;                                         /* so many pictures a second of the map for the driver display it can do beside its own, whatever was chosen; 0: as many as were chosen */
   void (*read)(u32 now);                               /* ring_read() with this way as a constant */
   int (*map_show)(const volatile int *wanted, int what);      /* shows that map on the driver display of its kind of unit until `wanted` is not `what` any more. Gives DISPLAY_OFF, or DISPLAY_NONE */

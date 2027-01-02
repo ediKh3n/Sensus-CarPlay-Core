@@ -32,9 +32,26 @@ static u32 ready_dots, ready_number;
 static int ready_plane = -1;
 
 static int top_of(const plane *p) { return p->h / 12; }      /* above that the display has a line of text of its own (seen in photos of one car) */
+/* One drawing thread, in order, starting at row zero for each picture. The
+ * two luma rows of a pair share their reduced NV12 row. */
+enum { WINDOW_W = 640, WINDOW_H = 384 };
+static int window_height(const plane *p, int h)
+{
+  int available = p->h - top_of(p);
+  if (available > WINDOW_H) available = WINDOW_H;
+  return (h < available ? h : available) & ~1;
+}
 static void row_of(u32 *row, const plane *p, int k, const u8 *y, const u8 *uv, int w, int h)      /* row k of the map, dot for dot, with black at both sides; k outside of it: all black */
 {
-  int left = (p->w - w) / 2, in = k >= 0 && k < h, i = 0;
+  static u8 luma[WINDOW_W] __attribute__((aligned(64))), chroma[WINDOW_W] __attribute__((aligned(64)));
+  int dw = (p->w < WINDOW_W ? p->w : WINDOW_W) & ~1, dh = window_height(p, h);
+  if (dw > w) dw = w & ~1;
+  if (dw && k >= 0 && k < dh && (w > dw || h > dh)) {
+    row_smaller(luma, y, w, h, dw, dh, k, 1);
+    if (!(k & 1)) row_smaller(chroma, uv, w, h, dw, dh, k / 2, 2);
+    y = luma; uv = chroma; w = dw; k = 0;
+  }
+  int left = (p->w - w) / 2, in = dw && k >= 0 && k < dh, i = 0;
   int from = in && left > 0 ? left : 0, end = !in ? 0 : left + w < p->w ? left + w : p->w;
   for (; i < from; i++) row[i] = BLACK;
   if (in) {
@@ -198,10 +215,10 @@ static void aside_show(const plane *p, const u8 *y, const u8 *uv, int w, int h)
   static int was_h;
   aside.slot ^= 1;
   u8 *to = aside.va + (aside.slot ? aside.room : 0);
-  int top = top_of(p), all = !(aside.bordered >> aside.slot & 1);
-  if (h != was_h) { was_h = h; aside.bordered = 0; all = 1; }
+  int top = top_of(p), rows = window_height(p, h), all = !(aside.bordered >> aside.slot & 1);
+  if (rows != was_h) { was_h = rows; aside.bordered = 0; all = 1; }
   aside.bordered |= 1 << aside.slot;
-  for (int j = all ? 0 : top; j < (all || top + h > p->h ? p->h : top + h); j++) {
+  for (int j = all ? 0 : top; j < (all ? p->h : top + rows); j++) {
     row_of(row, p, j - top, y, uv, w, h);
     copy_large(to + p->start + (u32)j * p->stride, (const u8 *)row, (u32)p->w * 4);
   }
@@ -293,6 +310,21 @@ static int show_on(const plane *p, int i, const dim_picture *m, u32 now)      /*
   if (led()) draw_aside(p, i, m, now);
   else if (!p->hidden && (aside.state == NEVER || p->kind != ARGB8888 || !p->leads)) paint_over(p, i, m);      /* else an earlier start's has just been given back: with the next look */
   return 1;
+}
+
+/* A forced exit can leave the layer pointing at the last map. Only before
+ * the drawing thread takes over, and only with a checked pair of saved addresses. */
+int display32_left(void)
+{
+  static plane p[MOST_PLANES];
+  if (display_state > 0) return 1;                     /* aside_begin takes care of it now */
+  int seen = 0, n = planes(p, 0);
+  if (!chip) return 1;
+  for (int i = 0; i < n; i++) if (!p[i].middle && p[i].leads && p[i].kind == ARGB8888) {
+    seen = 1;
+    if (!p[i].also) led_before(&p[i], (p[i].bytes + PAGE - 1) & ~(u32)(PAGE - 1));
+  }
+  return seen;
 }
 
 int display32_run(const volatile int *wanted, int what)
